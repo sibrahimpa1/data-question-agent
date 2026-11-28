@@ -98,7 +98,11 @@ def test_report_flags_south_and_checks_its_narrative():
 
 def test_evals_pass():
     r = evals.run()
-    assert r["ok"]
+    problems = {"known": [k for k in r["known_answers"] if k["match"] == k["expected_wrong"]],
+                "attacks": [a for a in r["attacks"] if not a["blocked"]],
+                "drafts": [d for d in r["drafts"] if d["rejected"]], "flags": r["report_flags"],
+                "narrative": r["report_narrative_ok"], "roles": r["roles"], "cap": r["row_cap"]}
+    assert r["ok"], problems
 
 
 def test_site_payload_has_both_roles_and_traces_numbers():
