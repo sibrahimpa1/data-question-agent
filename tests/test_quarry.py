@@ -99,3 +99,14 @@ def test_report_flags_south_and_checks_its_narrative():
 def test_evals_pass():
     r = evals.run()
     assert r["ok"]
+
+
+def test_site_payload_has_both_roles_and_traces_numbers():
+    from quarry import sitebuild
+    p = sitebuild.payload()
+    q1 = next(q for q in p["questions"] if q["id"] == "Q-01")
+    assert q1["by_role"]["finance"]["kind"] == "answer" and q1["by_role"]["sales"]["kind"] == "refused"
+    srcs = [x["src"] for x in q1["by_role"]["finance"]["provenance"]]
+    assert all(srcs) and any("South" in s for s in srcs)
+    assert all(x["src"] for x in p["report"]["provenance"])
+    assert next(q for q in p["questions"] if q["id"] == "Q-10")["reference"]["match"] is False

@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Quarry · ask the warehouse</title>
+<meta name="description" content="Plain-English questions over a sales warehouse. Claude writes the SQL; SQLite's own authorizer enforces what each role may read; every number in an answer is checked against the result.">
+<style>/*CSS*/</style>
+</head>
+<body>
+<div id="banner">Demo on synthetic data: a made-up hardware distributor, answers recorded from Claude and replayed. <a href="https://github.com/sibrahimpa1/data-question-agent">Source on GitHub</a></div>
+<div id="app">
+  <aside class="side">
+    <div class="brand"><div class="mk">Q</div><div><b>Quarry</b><small>Harbor Supply · warehouse</small></div></div>
+    <div class="who">
+      <div class="lbl">Asking as</div>
+      <div class="roles" id="roles"></div>
+      <p id="whonote"></p>
+    </div>
+    <div class="schema" id="schema"></div>
+    <div class="foot"><span class="kbd">/</span> ask · <span class="kbd">R</span> switch role · <span class="kbd">1</span>–<span class="kbd">4</span> views</div>
+  </aside>
+  <main class="main">
+    <nav class="top" id="nav">
+      <a href="#/ask" data-v="ask">Notebook</a>
+      <a href="#/report" data-v="report">Monday report</a>
+      <a href="#/guard" data-v="guard">Guard</a>
+      <a href="#/evals" data-v="evals">Evals</a>
+      <span class="src"><span class="dot"></span>harbor.db · read-only</span>
+    </nav>
+    <div class="scroll" id="view"></div>
+  </main>
+</div>
+<div id="toast"></div>
+<script>/*DATA*/</script>
+<script>/*APP*/</script>
+</body>
+</html>
