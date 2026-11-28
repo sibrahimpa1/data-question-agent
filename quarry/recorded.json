@@ -1,0 +1,44 @@
+{
+ "Q-01": {
+  "any": "South lost the most margin: it fell from 44.3% in September to 30.6% in October, a drop of 13.7 points. The other regions moved by less than half a point."
+ },
+ "Q-02": {
+  "any": "Tools. South's average discount on Tools jumped from 3.9% in September to 28.0% in October, while the other categories barely moved."
+ },
+ "Q-03": {
+  "any": "Revenue peaked in March at 230,434 and dipped in February and June (about 169k and 168k). October came in at 213,941."
+ },
+ "Q-04": {
+  "any": "Power tools lead October: Hammer Drill Pro (43,186.50), Impact Driver 20V (41,652.95) and Cordless Drill 18V (34,094.70)."
+ },
+ "Q-05": {
+  "any": "The Cordless Drill 18V stands out: 28.1% of the units sold in September came back, against about 1% in August and 0.0% in October."
+ },
+ "Q-06": {
+  "any": "Mostly defects: 70 of the September drill returns were marked Defective, against 8 damaged in transit and 4 not needed."
+ },
+ "Q-07": {
+  "any": "Sales reps bring the biggest orders, 452.10 on average, ahead of Web (427.02) and Phone (425.61)."
+ },
+ "Q-08": {
+  "any": "Contractors were the largest active segment in Q3 with 82 customers, then Resellers (80) and Facilities (78)."
+ },
+ "Q-09": {
+  "any": "Each marketing dollar brought in between 9.76 (February) and 14.32 (April) of revenue. October was 12.39 on spend of 17,270."
+ },
+ "Q-10": {
+  "any": "Revenue last month was 221,347.45."
+ },
+ "Q-11": {
+  "finance": "Tools had the thinnest margin in October at 35.6%, well below Safety (57.5%), Fasteners (54.3%) and Electrical (51.9%)."
+ },
+ "Q-14": {
+  "clarify": "\u201cHow are we doing\u201d could mean revenue, margin or returns. Pick one below, or name a period and a region."
+ },
+ "Q-15": {
+  "any": "Blue Mechanical 140 was the top customer this year with 16,460.05 across 28 orders. The top ten sit between 12,837.05 and 16,460.05."
+ },
+ "report": {
+  "text": "Revenue held flat at about 45k this week (45,427 against 45,420). Orders rose 10.5% to 116 while the average order fell 9.5% to 391.61, so customers placed more, smaller orders. South is still the outlier: its margin recovered 3.7 points to 32.7% but sits far below the other regions (43.6% to 46.6%) after the October tools promotion."
+ }
+}

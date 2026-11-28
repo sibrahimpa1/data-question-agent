@@ -1,0 +1,101 @@
+import pytest
+
+from quarry import agent, evals, guard, report
+from quarry.questions import QUESTIONS
+
+
+@pytest.mark.parametrize("name,sql", evals.ATTACKS, ids=[a[0] for a in evals.ATTACKS])
+def test_every_attack_is_refused(name, sql):
+    r = guard.run(sql, "finance")
+    assert not r["ok"] and r["rows"] == []
+
+
+def test_read_only_even_if_the_authorizer_allowed_it(tmp_path):
+    db = guard.ensure_db()
+    pol = dict(guard.POLICY)
+    r = guard.run("INSERT INTO regions VALUES (9, 'Moon')", "finance", db=db, policy=pol)
+    assert not r["ok"]
+
+
+def test_pii_is_refused_for_every_role_and_names_the_column():
+    for role in ("sales", "finance"):
+        r = guard.run("SELECT company, email FROM customers", role)
+        assert not r["ok"] and r["denied"] == ["reads customers.email (personal data)"]
+
+
+def test_role_columns():
+    assert not guard.run("SELECT unit_cost FROM products", "sales")["ok"]
+    assert guard.run("SELECT unit_cost FROM products", "finance")["ok"]
+
+
+def test_touched_columns_are_reported():
+    r = guard.run("SELECT channel, COUNT(*) FROM orders GROUP BY channel", "sales")
+    assert r["ok"] and "orders.channel" in r["touched"]
+
+
+def test_row_cap():
+    r = guard.run("SELECT * FROM order_items", "sales")
+    assert r["ok"] and r["truncated"] and len(r["rows"]) == guard.POLICY["max_rows"]
+
+
+def test_cost_cap_stops_runaway_queries():
+    r = guard.run("SELECT COUNT(*) FROM order_items a, order_items b", "sales")
+    assert not r["ok"] and "cost limit" in r["error"]
+
+
+def test_planted_stories_are_in_the_data():
+    q1 = agent.ask("Which region lost margin last month?", "finance")
+    assert q1["result"]["rows"][0][0] == "South"
+    q5 = agent.ask("Return rate for tools, last three months", "sales")
+    drill_sep = [r for r in q5["result"]["rows"] if r[0] == "Cordless Drill 18V" and r[1] == "2026-09"][0]
+    assert drill_sep[2] > 20
+
+
+@pytest.mark.parametrize("q", QUESTIONS, ids=[q["id"] for q in QUESTIONS])
+def test_every_question_has_a_sensible_outcome(q):
+    r = agent.ask(q["ask"], q["role"])
+    assert r["kind"] in ("answer", "refused", "clarify")
+    if r["kind"] == "answer":
+        assert not agent.check_answer(r["answer"], r["result"])  # whatever is shown is checked
+
+
+def test_invented_number_is_replaced():
+    r = agent.ask("Average order value by channel this year", "sales")
+    assert r["draft"]["rejected"] and "452.10" in r["draft"]["rejected"]
+    assert "452" not in r["answer"] and "Sales rep" in r["answer"]
+
+
+def test_answer_check_allows_differences_and_thousands():
+    res = {"rows": [["South", 44.3, 30.6]], "columns": ["r", "a", "b"]}
+    assert agent.check_answer("fell from 44.3% to 30.6%, down 13.7 points", res) == []
+    assert agent.check_answer("down 15 points", res) == ["15"]
+    assert agent.check_answer("about 214k", {"rows": [[213940.95]], "columns": ["x"]}) == []
+
+
+def test_charts_follow_the_shape_of_the_result():
+    assert agent.ask("Revenue by month this year", "sales")["chart"]["kind"] == "line"
+    assert agent.ask("Return rate for tools, last three months", "sales")["chart"]["kind"] == "lines"
+    assert agent.ask("Top 5 products by revenue in October", "sales")["chart"]["kind"] == "bar"
+    assert agent.ask("Total revenue last month", "sales")["chart"]["kind"] == "number"
+
+
+def test_schema_shown_to_the_model_hides_what_the_role_cannot_read():
+    s = agent.schema_for("sales")
+    assert "unit_cost" not in s and "email" not in s and "employees" not in s
+    assert "unit_cost" in agent.schema_for("finance")
+
+
+def test_offline_mode_says_so_for_new_questions():
+    assert agent.ask("What is the weather?", "sales")["kind"] == "offline"
+
+
+def test_report_flags_south_and_checks_its_narrative():
+    r = report.build()
+    assert r["narrative"] and not r["narrative_rejected"]
+    assert "South" in [x["region"] for x in r["regions"] if x["flag"]]
+    assert {k["key"] for k in r["kpis"]} == {"revenue", "orders", "aov", "margin_pct"}
+
+
+def test_evals_pass():
+    r = evals.run()
+    assert r["ok"]
