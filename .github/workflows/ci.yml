@@ -30,4 +30,9 @@ jobs:
         run: |
           cp site/index.html /tmp/site.html
           python -m quarry site
+          python -c "
+          a, b = open('/tmp/site.html').read(), open('site/index.html').read()
+          i = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+          print('first difference at', i, '\\ncommitted:', a[i-300:i+300], '\\nrebuilt:  ', b[i-300:i+300]) if a != b else None
+          "
           diff -q /tmp/site.html site/index.html
