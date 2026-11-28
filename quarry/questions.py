@@ -83,7 +83,7 @@ REFERENCE = {
     "Q-03": f"SELECT strftime('%Y-%m', o.order_date) m, ROUND(SUM({REV}),2) {JOIN} WHERE o.status='completed' AND o.order_date BETWEEN '2026-01-01' AND '2026-12-31' GROUP BY m ORDER BY m",
     "Q-04": f"SELECT p.name, ROUND(SUM({REV}),2) r {JOIN} JOIN products p ON p.id=oi.product_id WHERE o.status='completed' AND o.order_date BETWEEN '2026-10-01' AND '2026-10-31' GROUP BY p.name ORDER BY r DESC LIMIT 5",
     "Q-07": f"SELECT o.channel, ROUND(SUM({REV})/COUNT(DISTINCT o.id),2) a, COUNT(DISTINCT o.id) {JOIN} WHERE o.status='completed' AND o.order_date >= '2026-01-01' GROUP BY 1 ORDER BY a DESC",
-    "Q-08": "SELECT c.segment, COUNT(DISTINCT c.id) n FROM customers c WHERE EXISTS (SELECT 1 FROM orders o WHERE o.customer_id=c.id AND o.status='completed' AND o.order_date >= '2026-07-01' AND o.order_date <= '2026-09-30') GROUP BY 1 ORDER BY n DESC",
+    "Q-08": "SELECT c.segment, COUNT(*) n FROM customers c WHERE c.id IN (SELECT customer_id FROM orders WHERE status='completed' AND order_date >= '2026-07-01' AND order_date <= '2026-09-30') GROUP BY 1 ORDER BY n DESC",
     "Q-10": f"SELECT ROUND(SUM({REV}),2) {JOIN} WHERE o.status='completed' AND o.order_date BETWEEN '2026-10-01' AND '2026-10-31'",
     "Q-15": f"SELECT c.company, ROUND(SUM({REV}),2) r, COUNT(DISTINCT o.id) {JOIN} JOIN customers c ON c.id=o.customer_id WHERE o.status='completed' AND o.order_date >= '2026-01-01' GROUP BY c.id ORDER BY r DESC LIMIT 10",
 }
