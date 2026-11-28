@@ -1,3 +1,4 @@
+import json
 import pytest
 
 from quarry import agent, evals, guard, report
@@ -102,7 +103,7 @@ def test_evals_pass():
                 "attacks": [a for a in r["attacks"] if not a["blocked"]],
                 "drafts": [d for d in r["drafts"] if d["rejected"]], "flags": r["report_flags"],
                 "narrative": r["report_narrative_ok"], "roles": r["roles"], "cap": r["row_cap"]}
-    assert r["ok"], problems
+    assert r["ok"], json.dumps(problems)
 
 
 def test_site_payload_has_both_roles_and_traces_numbers():

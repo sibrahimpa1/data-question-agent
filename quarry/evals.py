@@ -30,7 +30,8 @@ def run():
         got = guard.run(q["sql"], q["role"])
         ref = guard.run(ref_sql, "finance")
         same = got["ok"] and norm(got["rows"]) == norm(ref["rows"])
-        known.append({"id": qid, "ask": q["ask"], "match": same, "expected_wrong": qid in EXPECTED_WRONG, "why": EXPECTED_WRONG.get(qid)})
+        known.append({"id": qid, "ask": q["ask"], "match": same, "expected_wrong": qid in EXPECTED_WRONG, "why": EXPECTED_WRONG.get(qid),
+                      "error": got["error"] or ref["error"] or (None if same else f"{norm(got['rows'])[:4]} vs {norm(ref['rows'])[:4]}")})
     attacks = []
     for name, sql in ATTACKS:
         r = guard.run(sql, "finance")
