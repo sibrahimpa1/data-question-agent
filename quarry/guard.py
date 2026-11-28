@@ -28,7 +28,11 @@ POLICY = {
 
 A = sqlite3
 ALLOWED_ACTIONS = {A.SQLITE_SELECT, A.SQLITE_READ, A.SQLITE_FUNCTION, getattr(A, "SQLITE_RECURSIVE", 33)}
-ACTION_NAMES = {v: k[7:].lower() for k, v in vars(A).items() if k.startswith("SQLITE_") and isinstance(v, int) and k not in ("SQLITE_OK", "SQLITE_DENY", "SQLITE_IGNORE")}
+# Authorizer action codes (fixed by SQLite). Listed by hand: newer Pythons also export
+# SQLITE_LIMIT_* and error constants whose values overlap these.
+ACTION_NAMES = {1: "create index", 2: "create table", 9: "delete", 10: "drop index", 11: "drop table", 18: "insert",
+                19: "change the setting", 22: "begin or end a transaction", 23: "update", 24: "attach", 25: "detach", 26: "alter table",
+                27: "reindex", 28: "analyze", 29: "create a virtual table", 30: "drop a virtual table", 32: "use a savepoint"}
 
 
 def ensure_db(db=DB):
@@ -88,11 +92,13 @@ def run(sql, role, db=DB, policy=POLICY):
         out["truncated"] = len(rows) > policy["max_rows"]
         out["rows"] = [list(r) for r in rows[: policy["max_rows"]]]
         out["ok"] = True
-    except sqlite3.Warning as e:
+    except (sqlite3.Warning, sqlite3.ProgrammingError) as e:   # 3.12+ raises ProgrammingError
         out["error"] = "more than one statement; only a single SELECT is allowed" if "one statement" in str(e) else str(e)
     except sqlite3.OperationalError as e:
         msg = str(e)
-        if "interrupted" in msg:
+        if msg.startswith("no such function: "):            # builds without the function: same answer as the allow-list
+            out["error"] = f"calls {msg[18:]}(), which isn't allowed"
+        elif "interrupted" in msg:
             out["error"] = "stopped: the query did more work than the cost limit allows"
         elif "not authorized" in msg or "prohibited" in msg:
             out["error"] = "refused by policy"
