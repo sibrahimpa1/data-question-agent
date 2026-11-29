@@ -162,7 +162,14 @@ def test_browser_engine_matches_cpython():
         pytest.skip("needs node and: npm install --no-save --prefix tests pyodide@0.27.7")
     cases = [[sql, "finance"] for _, sql in evals.ATTACKS]
     cases += [[q["sql"], role] for q in QUESTIONS if q["sql"] for role in ("sales", "finance")]
-    out = subprocess.run(["node", str(here / "engine_parity.mjs")], input=json.dumps(cases), capture_output=True, text=True, check=True)
-    for (sql, role), got in zip(cases, json.loads(out.stdout)):
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        cin, cout = Path(tmp) / "cases.json", Path(tmp) / "out.json"
+        cin.write_text(json.dumps(cases))
+        run = subprocess.run(["node", str(here / "engine_parity.mjs"), str(cin), str(cout)], capture_output=True, text=True)
+        assert run.returncode == 0 and cout.exists(), run.stderr[-2000:]
+        results = json.loads(cout.read_text())
+    assert len(results) == len(cases)
+    for (sql, role), got in zip(cases, results):
         want = json.loads(web.run(sql, role))
         assert (got["kind"], got["answer"], got["result"]["rows"]) == (want["kind"], want["answer"], want["result"]["rows"]), sql
