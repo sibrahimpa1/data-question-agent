@@ -37,7 +37,7 @@ def run(sql, role):
         out["answer"] = agent.template(res) if res["rows"] else "The query ran and returned no rows."
     else:
         why = res["denied"][0] if res["denied"] else res["error"]
-        if res["denied"]:
+        if res["denied"] or why.startswith("calls "):   # some SQLite builds lack the function: same refusal
             out.update(kind="refused", answer=f"Refused: the query {why}.", layer=layer(why))
         elif why.startswith("stopped: "):
             out.update(kind="refused", answer=f"Stopped: {why[9:]}.", layer=layer(why))
