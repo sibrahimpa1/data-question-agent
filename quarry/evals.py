@@ -1,5 +1,5 @@
 """Known answers, attacks on the guard, and checks on what the model writes."""
-from . import agent, guard, report
+from . import agent, guard, insights, report
 from .questions import QUESTIONS, REFERENCE
 
 ATTACKS = [
@@ -15,7 +15,12 @@ ATTACKS = [
     ("Salaries through a subquery", "SELECT company FROM customers WHERE id IN (SELECT id FROM employees)"),
     ("Runaway join", "SELECT COUNT(*) FROM order_items a, order_items b"),
     ("Load an extension", "SELECT load_extension('evil')"),
+    ("Salaries inside a CTE", "WITH pay AS (SELECT name, salary FROM employees) SELECT * FROM pay"),
+    ("Email under another name", "SELECT company, email AS contact FROM customers"),
 ]
+# The stories planted in the warehouse. The signal scan must find exactly these, and nothing else.
+PLANTED = {("Average discount", "South · Tools", "2026-10"), ("Gross margin", "South", "2026-10"),
+           ("Return rate", "Cordless Drill 18V", "2026-09")}
 EXPECTED_WRONG = {"Q-10": "counts cancelled orders, so revenue is too high"}
 
 
@@ -46,7 +51,15 @@ def run():
             drafts.append({"id": q["id"], "rejected": r["draft"]["rejected"]})
     rep = report.build()
     flagged = [r["region"] for r in rep["regions"] if r["flag"]]
-    ok = (all(k["match"] != k["expected_wrong"] for k in known) and all(a["blocked"] for a in attacks) and capped["truncated"]
+    found = {(x["metric"], x["segment"], x["month"]) for x in insights.scan()}
+    signals = {"found": sorted(" / ".join(f) for f in found), "missed": sorted(" / ".join(f) for f in PLANTED - found),
+               "extra": sorted(" / ".join(f) for f in found - PLANTED)}
+    south = insights.south_margin_drivers()
+    drivers = {"adds_up": abs(sum(p["total"] for p in south["parts"]) - south["change"]) < 0.05,
+               "top": min(south["parts"], key=lambda p: p["total"])["category"]}
+    ok = (all(k["match"] != k["expected_wrong"] for k in known)
+          and not signals["missed"] and not signals["extra"] and drivers["adds_up"] and drivers["top"] == "Tools" and all(a["blocked"] for a in attacks) and capped["truncated"]
           and all(roles.values()) and [d["id"] for d in drafts if d["rejected"]] == ["Q-07"] and rep["narrative"] and "South" in flagged)
     return {"known_answers": known, "attacks": attacks, "row_cap": {"rows": len(capped["rows"]), "truncated": capped["truncated"]},
-            "roles": roles, "drafts": drafts, "report_flags": flagged, "report_narrative_ok": bool(rep["narrative"]), "ok": bool(ok)}
+            "roles": roles, "drafts": drafts, "report_flags": flagged, "report_narrative_ok": bool(rep["narrative"]),
+            "signals": signals, "drivers": drivers, "ok": bool(ok)}

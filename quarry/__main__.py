@@ -25,6 +25,11 @@ def demo():
     for qid, role in (("Q-01", "sales"), ("Q-01", "finance"), ("Q-02", "finance"), ("Q-05", "sales"), ("Q-07", "sales"), ("Q-12", "sales"), ("Q-14", "sales")):
         q = next(x for x in agent.QUESTIONS if x["id"] == qid)
         show(agent.ask(q["ask"], role))
+    from . import insights
+    print("\nSignals (found by code, nobody asked):")
+    for s in insights.scan():
+        print(f"  {s['id']}  {s['text']}" + (f"  (linked: {', '.join(s['related'])})" if s["related"] else ""))
+    print("  South margin, Sep to Oct:", insights.south_margin_drivers()["summary"])
     rep = report.build()
     print("\nMonday report, week of", rep["week"][0])
     for k in rep["kpis"]:

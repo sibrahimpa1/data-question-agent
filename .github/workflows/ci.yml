@@ -19,8 +19,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
       - run: pip install -r requirements.txt
-      - name: Tests (guard, roles, charts, number checks, report, site data)
+      - name: Pyodide, for the browser engine check
+        run: npm install --no-save --prefix tests pyodide@0.27.7
+      - name: Tests (guard, roles, charts, number checks, signals, drivers, report, site data, browser engine = CPython)
+        env:
+          QUARRY_REQUIRE_ENGINE: "1"
         run: python -m pytest -q
       - name: Evals
         run: python -m quarry eval > /dev/null

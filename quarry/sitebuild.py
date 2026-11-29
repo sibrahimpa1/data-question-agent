@@ -5,12 +5,14 @@ import json
 import sqlite3
 from pathlib import Path
 
-from . import agent, evals, guard, report
+from . import agent, evals, guard, insights, report, web
 from .questions import QUESTIONS
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
 ROLES = ("finance", "sales")
+PYODIDE = "https://cdn.jsdelivr.net/pyodide/v0.27.7/full/"
+ENGINE_FILES = {"__init__.py", "warehouse.py", "guard.py", "agent.py", "questions.py", "recorded.json", "web.py"}
 
 
 def schema():
@@ -91,6 +93,8 @@ def payload():
                          [[r["region"] + " margin", r["margin_now"], r["margin_before"], r["change"], r["revenue"]] for r in rep["regions"]]}
         rep["provenance"] = provenance(rep["narrative"], facts)
     e = evals.run()
+    for a in e["attacks"]:
+        a["layer"] = web.layer(a["why"])
     pol = guard.POLICY
     return {
         "roles": {k: {"name": v["name"], "title": v["title"]} for k, v in pol["roles"].items()},
@@ -98,6 +102,10 @@ def payload():
                    "role_deny": {k: [".".join(x) for x in sorted(v["deny"])] for k, v in pol["roles"].items()},
                    "functions": sorted(pol["functions"]), "max_rows": pol["max_rows"], "max_steps": pol["max_steps"]},
         "schema": schema(), "questions": run_all(), "report": rep, "evals": e,
+        "insights": {"signals": insights.scan(), "south": insights.south_margin_drivers(), "week": insights.week_drivers(),
+                     "cost_metrics": ["Gross margin"]},
+        "engine": {"pyodide": PYODIDE, "files": {f"quarry/{f.name}": f.read_text() for f in sorted((ROOT / "quarry").iterdir())
+                                                 if f.name in ENGINE_FILES}},
         "start": ["Q-07", "Q-01"],
     }
 
@@ -107,6 +115,7 @@ def build(out=ROOT / "site" / "index.html"):
     data = json.dumps(payload(), separators=(",", ":"), ensure_ascii=False).replace("</", "<\\/")
     html = (html.replace("/*CSS*/", (WEB / "style.css").read_text())
                 .replace("/*DATA*/", "window.QUARRY = " + data + ";")
+                .replace("/*ENGINE*/", (WEB / "engine.js").read_text())
                 .replace("/*APP*/", (WEB / "app.js").read_text()))
     Path(out).parent.mkdir(exist_ok=True)
     Path(out).write_text(html)

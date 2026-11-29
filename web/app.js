@@ -4,7 +4,7 @@
   "use strict";
   var D = window.QUARRY;
   var Q = {}; D.questions.forEach(function (q) { Q[q.id] = q; });
-  var S = { role: "finance", cells: [], seq: 0, focus: null, atk: 0, view: "ask" };
+  var S = { role: "finance", cells: [], seq: 0, focus: null, atk: 0, view: "ask", own: "SELECT company, phone FROM customers WHERE id IN (SELECT customer_id FROM orders LIMIT 5)", ownres: "" };
   var $ = function (s, el) { return (el || document).querySelector(s); };
   var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
   var fmt = function (v) {
@@ -13,7 +13,11 @@
   };
   var nice = function (c) { return c.replace(/_pct$/, " %").replace(/_/g, " "); };
   function toast(t) { var el = $("#toast"); el.textContent = t; el.classList.add("show"); clearTimeout(toast.t); toast.t = setTimeout(function () { el.classList.remove("show"); }, 2600); }
-  function res(cell) { return cell.offline ? { kind: "offline" } : Q[cell.qid].by_role[S.role]; }
+  function res(cell) {
+    if (cell.offline) return { kind: "offline" };
+    if (cell.kind === "sql") return cell.live[S.role] || { kind: "pending" };
+    return Q[cell.qid].by_role[S.role];
+  }
 
   /* ---------------------------------------------------------- sidebar */
   function renderRoles() {
@@ -42,7 +46,7 @@
       t.columns.forEach(function (c) {
         var key = t.table + "." + c.name, why = off ? "not connected to the assistant" : c.deny[S.role];
         var cls = denied[key] || (off && denied[t.table]) ? "deny hit" : why ? "deny" : touched[key] ? "hit" : "";
-        h += '<div class="col ' + cls + '" title="' + esc(why || (touched[key] ? "read by the focused question" : c.type)) + '">' + esc(c.name) + "<i>" + esc(why ? "✕ " + why : c.type.toLowerCase()) + "</i></div>";
+        h += '<div class="col ' + cls + '" data-col="' + esc(key) + '" title="' + esc(why || (touched[key] ? "read by the focused question" : c.type)) + '">' + esc(c.name) + "<i>" + esc(why ? "✕ " + why : c.type.toLowerCase()) + "</i></div>";
       });
       h += "</details>";
     });
@@ -132,12 +136,107 @@
 
   /* ---------------------------------------------------------- notebook */
   var STEPS = { answer: ["Writing SQL", "Checking policy", "Running read-only", "Checking numbers", "Charting"], refused: ["Writing SQL", "Checking policy"], clarify: ["Reading the question", "Needs one detail"] };
+  function guardRow(r) {
+    if (!r.result) return "";
+    var h = '<div class="guardrow"><span class="gl">Guard</span>';
+    if (r.result.ok) h += (r.result.touched || []).map(function (t) { return '<span class="gt ok">' + esc(t) + "</span>"; }).join("");
+    else h += (r.result.denied.length ? r.result.denied : [r.result.error]).map(function (d) { return '<span class="gt no">✕ ' + esc(d) + "</span>"; }).join("");
+    return h + "</div>";
+  }
+
+  /* ---------------------------------------------------------- live SQL: the real guard.py, in the browser */
+  var ENG = window.QuarryEngine;
+  ENG.onStatus(function (st) { document.querySelectorAll(".engst").forEach(function (el) { el.textContent = st === "ready" ? "" : st; }); });
+  function sqlCell(sql, title, from) {
+    var c = { n: ++S.seq, kind: "sql", sql: sql, title: title || "", from: from || null, live: {}, step: 9, caret: sql.length };
+    S.cells.unshift(c); S.focus = c.n;
+    if (S.view !== "ask") location.hash = "#/ask"; else refreshCells();
+    setTimeout(function () { var t = $('.cell[data-n="' + c.n + '"] textarea'); if (t) { t.focus(); t.setSelectionRange(c.caret, c.caret); } var v = $("#view"); if (v) v.scrollTo({ top: 0, behavior: "smooth" }); }, 30);
+    return c;
+  }
+  async function runSql(c) {
+    var role = S.role; c.running = true; refreshCells();
+    try { c.live[role] = await ENG.run(c.sql, role); c.ran = true; }
+    catch (err) { c.live[role] = { kind: "error", answer: "The in-browser engine couldn't start (" + err.message + "). Check the connection and run it again." }; }
+    c.running = false; refreshCells();
+  }
+  function sqlCellHTML(c) {
+    var r = c.live[S.role];
+    var h = '<article class="cell sqlcell' + (S.focus === c.n ? " focus" : "") + '" data-n="' + c.n + '"><div class="ch"><div style="flex:1"><div class="q">' + esc(c.title || "Your SQL") + '</div><div class="meta">Runs as ' + esc(D.roles[S.role].name) + " through the real <code>guard.py</code>, in your browser" + (c.from ? " · edited from Claude’s SQL for " + esc(c.from) : "") + '</div></div><div class="acts">';
+    if (r && r.kind === "answer") h += '<button class="ib" data-act="csv">CSV</button>';
+    h += '<button class="ib" data-act="close" title="Remove cell">✕</button></div></div>';
+    h += '<div class="edwrap"><textarea class="sqled" data-n="' + c.n + '" spellcheck="false" rows="' + Math.min(14, Math.max(4, c.sql.split("\n").length + 1)) + '" aria-label="SQL">' + esc(c.sql) + '</textarea><div class="edbar"><button class="runbtn" data-act="runsql"' + (c.running ? " disabled" : "") + ">" + (c.running ? "Running…" : "Run") + '</button><span class="kbd">⌘ ↵</span><span class="engst">' + (c.running && ENG.state() !== "ready" ? esc(ENG.state()) : "") + "</span>" + (r && r.ms != null ? '<span class="ms">' + r.ms + " ms, read-only</span>" : "") + "</div></div>";
+    if (!r) return h + (c.running ? "" : '<div class="hint">Click a column on the left to add it. The first run loads Python and SQLite into this page (about 10 MB, once). Try reading <code>customers.email</code>, <code>employees</code>, or <code>products.unit_cost</code> as Dana.</div>') + "</article>";
+    h += guardRow(r);
+    if (r.kind === "refused") h += '<div class="refused"><span style="font-size:20px">⛔</span><div><b>' + esc(r.layer.name) + ".</b> " + esc(r.answer) + '<div style="font-size:12.5px;margin-top:4px;opacity:.85">' + esc(r.layer.what) + "</div></div></div>";
+    else if (r.kind === "error") h += '<div class="clar">' + esc(r.answer) + "</div>";
+    else if (r.kind === "answer") {
+      var empty = !r.result.rows.length;
+      h += '<div class="out"><div class="viz">' + (empty ? '<p class="meta">No rows.</p>' : chart(r) + '<div class="meta" style="margin-top:8px;font-size:11.5px;color:var(--ink-4)">Chart picked by code: ' + esc(WHY[r.chart.kind] || "") + "</div>") + "</div>";
+      h += '<div class="ans"><div class="lbl">Result</div>' + esc(r.answer) + (r.result.truncated ? '<div class="trunc">Cut at ' + D.policy.max_rows + " rows.</div>" : "") + '<div style="margin-top:12px;max-height:260px;overflow:auto">' + (empty ? "" : table(r.result, 40)) + "</div></div></div>";
+    }
+    return h + "</article>";
+  }
+
+  /* ---------------------------------------------------------- signals and drivers (code, no model) */
+  function spark(hist) {
+    var W = 168, H = 38, vs = hist.map(function (x) { return x[1]; }), lo = Math.min.apply(null, vs), hi = Math.max.apply(null, vs), sp = hi - lo || 1;
+    var X = function (i) { return 3 + (W - 6) * i / (vs.length - 1); }, Y = function (v) { return 4 + (H - 8) * (1 - (v - lo) / sp); };
+    var d = vs.map(function (v, i) { return (i ? "L" : "M") + X(i).toFixed(1) + " " + Y(v).toFixed(1); }).join("");
+    return '<svg viewBox="0 0 ' + W + " " + H + '" width="' + W + '" height="' + H + '" aria-hidden="true"><path d="' + d + '" fill="none" stroke="var(--ink-4)" stroke-width="1.5"/><circle cx="' + X(vs.length - 1) + '" cy="' + Y(vs[vs.length - 1]) + '" r="3.5" fill="var(--amber)"/></svg>';
+  }
+  function signalsHTML() {
+    var I = D.insights, cost = I.cost_metrics, byId = {};
+    I.signals.forEach(function (s) { byId[s.id] = s; });
+    var vis = I.signals.filter(function (s) { return S.role === "finance" || cost.indexOf(s.metric) < 0; }), hidden = I.signals.length - vis.length;
+    var h = '<section class="signals"><div class="sighead"><b>Signals</b><span>Code watches every product, region and channel each month and flags what is both unusual for that series and large enough to matter. Nobody asked.</span></div><div class="sigrow">';
+    h += vis.map(function (s) {
+      var rel = s.related.map(function (id) { return byId[id]; }).filter(function (x) { return x && (S.role === "finance" || cost.indexOf(x.metric) < 0); });
+      var fmtv = function (v) { return s.unit ? v.toFixed(1) + s.unit : fmt(Math.round(v)); };
+      return '<div class="sig"><div class="sigt">' + esc(s.metric) + " · " + esc(s.segment) + '</div><div class="sigv"><b class="' + (s.direction === "up" ? "" : "down") + '">' + fmtv(s.value) + '</b><span>usual ' + fmtv(s.usual) + "</span></div>" + spark(s.history) +
+        '<div class="sigm">' + esc(s.month) + " · " + Math.abs(s.z).toFixed(0) + "× its normal spread</div>" +
+        (rel.length ? '<div class="rel">Same region and month as ' + rel.map(function (x) { return "<b>" + esc(x.metric.toLowerCase()) + "</b>"; }).join(", ") + ": likely one story</div>" : "") +
+        '<button class="chip" data-ask="' + esc(Q[s.ask].ask) + '">Dig in →</button></div>';
+    }).join("");
+    if (hidden) h += '<div class="sig sighid"><b>' + hidden + " more for finance</b><span>Signals built on unit cost are hidden from " + esc(D.roles[S.role].name) + ", by the same policy as the queries.</span></div>";
+    return h + "</div></section>";
+  }
+  function driversHTML(d, key) {
+    var parts = d.parts.slice().sort(function (a, b) { return Math.abs(b.total) - Math.abs(a.total); });
+    var steps = [{ label: "Before", v: d.before, abs: true }], cum = d.before;
+    parts.forEach(function (p) { steps.push({ label: p[key], from: cum, to: cum + p.total, p: p }); cum += p.total; });
+    steps.push({ label: "After", v: d.after, abs: true });
+    var vals = []; steps.forEach(function (s) { if (s.abs) vals.push(s.v); else vals.push(s.from, s.to); });
+    var lo = Math.floor(Math.min.apply(null, vals) - 1), hi = Math.ceil(Math.max.apply(null, vals) + 1);
+    var W = 640, H = 210, L = 40, B = 34, bw = (W - L - 10) / steps.length;
+    var Y = function (v) { return 10 + (H - 10 - B) * (1 - (v - lo) / (hi - lo)); };
+    var s = '<svg viewBox="0 0 ' + W + " " + H + '" width="100%" role="img" aria-label="Margin change by ' + esc(key) + '">';
+    [lo, (lo + hi) / 2, hi].forEach(function (t) { s += '<line x1="' + L + '" x2="' + W + '" y1="' + Y(t) + '" y2="' + Y(t) + '" stroke="var(--line-2)"/><text x="' + (L - 6) + '" y="' + (Y(t) + 4) + '" text-anchor="end">' + t.toFixed(0) + "%</text>"; });
+    steps.forEach(function (st, i) {
+      var x = L + i * bw + bw * 0.18, w = bw * 0.64, y1, y2, fill;
+      if (st.abs) { y1 = Y(st.v); y2 = Y(lo); fill = "var(--ink-2)"; }
+      else { y1 = Y(Math.max(st.from, st.to)); y2 = Y(Math.min(st.from, st.to)); fill = st.to < st.from ? "var(--bad)" : "var(--ok)"; }
+      s += '<rect x="' + x + '" y="' + y1 + '" width="' + w + '" height="' + Math.max(1.5, y2 - y1) + '" rx="3" fill="' + fill + '"><title>' + esc(st.abs ? st.label + ": " + st.v.toFixed(1) + "%" : st.label + ": " + (st.p.total > 0 ? "+" : "") + st.p.total.toFixed(2) + " pts (own margin " + st.p.rate.toFixed(2) + ", share " + st.p.mix.toFixed(2) + ")") + "</title></rect>";
+      if (i > 0 && i < steps.length) { var prev = steps[i - 1], lvl = prev.abs ? prev.v : prev.to; s += '<line x1="' + (x - bw * 0.36) + '" x2="' + x + '" y1="' + Y(lvl) + '" y2="' + Y(lvl) + '" stroke="var(--ink-4)" stroke-dasharray="2 2"/>'; }
+      var lab = st.abs ? st.v.toFixed(1) + "%" : (st.p.total > 0 ? "+" : "") + st.p.total.toFixed(1);
+      s += '<text x="' + (x + w / 2) + '" y="' + (y1 - 5) + '" text-anchor="middle" style="fill:var(--ink);font-weight:600">' + lab + "</text>";
+      s += '<text x="' + (x + w / 2) + '" y="' + (H - 16) + '" text-anchor="middle" style="fill:var(--ink-2)">' + esc(String(st.label).length > 11 ? String(st.label).slice(0, 10) + "…" : st.label) + "</text>";
+    });
+    s += "</svg>";
+    var t = '<table class="t drv"><thead><tr><th>' + esc(key) + "</th><th>Share of revenue</th><th>Its margin</th><th>Own margin effect</th><th>Share effect</th><th>Total</th></tr></thead><tbody>" + parts.map(function (p) {
+      var c = function (v) { return '<td class="' + (v < -0.05 ? "down" : v > 0.05 ? "up" : "") + '">' + (v > 0 ? "+" : "") + v.toFixed(2) + "</td>"; };
+      return "<tr><td><b>" + esc(p[key]) + "</b></td><td>" + p.share_before + "% → " + p.share_after + "%</td><td>" + p.margin_before + "% → " + p.margin_after + "%</td>" + c(p.rate) + c(p.mix) + c(p.total) + "</tr>";
+    }).join("") + "</tbody></table>";
+    return '<div class="drivers"><p class="drvsum"><b>' + esc(d.summary) + '</b> Gross margin went from ' + d.before.toFixed(1) + "% to " + d.after.toFixed(1) + "%. Each bar is one " + esc(key) + "’s contribution; the parts add up to the total.</p>" + s + t + "</div>";
+  }
+
   function cellHTML(c) {
+    if (c.kind === "sql") return sqlCellHTML(c);
     if (c.offline) return '<article class="cell' + (S.focus === c.n ? " focus" : "") + '" data-n="' + c.n + '"><div class="ch"><div style="flex:1"><div class="q">' + esc(c.offline) + '</div><div class="meta">not in the recorded set</div></div><div class="acts"><button class="ib" data-act="close">✕</button></div></div><div class="clar"><b>This demo runs offline.</b> It replays answers Claude gave to a fixed set of questions; with an API key (<code>QUARRY_LIVE=1</code>) Claude writes new SQL for any question, and the same guard and number checks apply.</div>' + (c.near.length ? '<div class="fu"><span class="gl">Closest</span>' + c.near.map(function (f) { return '<button class="chip" data-ask="' + esc(f) + '">' + esc(f) + "</button>"; }).join("") + "</div>" : "") + "</article>";
     var q = Q[c.qid], r = res(c), steps = STEPS[r.kind] || [];
     var h = '<article class="cell' + (S.focus === c.n ? " focus" : "") + '" data-n="' + c.n + '">';
     h += '<div class="ch"><div style="flex:1"><div class="q">' + esc(q.ask) + '</div><div class="meta">' + esc(q.id) + " · asked as " + esc(D.roles[S.role].name) + (c.matched ? " · matched “" + esc(c.matched) + "”" : "") + '</div></div><div class="acts">';
-    if (r.sql) h += '<button class="ib' + (c.sql ? " on" : "") + '" data-act="sql">SQL</button>';
+    if (r.sql) h += '<button class="ib' + (c.sql ? " on" : "") + '" data-act="sql">SQL</button><button class="ib" data-act="edit" title="Copy this SQL into a cell you can edit and run">Edit &amp; run</button>';
     if (r.kind === "answer") h += '<button class="ib' + (c.rows ? " on" : "") + '" data-act="rows">Rows</button><button class="ib" data-act="csv">CSV</button>';
     h += '<button class="ib" data-act="close" title="Remove cell">✕</button></div></div>';
     h += '<div class="steps">' + steps.map(function (s, i) {
@@ -147,12 +246,7 @@
     }).join("") + "</div>";
     if (c.step < steps.length) return h + "</article>";
     if (r.sql && (c.sql || r.kind === "refused")) h += '<pre class="sql">' + hl(r.sql) + "</pre>";
-    if (r.result) {
-      h += '<div class="guardrow"><span class="gl">Guard</span>';
-      if (r.result.ok) h += (r.result.touched || []).map(function (t) { return '<span class="gt ok">' + esc(t) + "</span>"; }).join("");
-      else h += (r.result.denied.length ? r.result.denied : [r.result.error]).map(function (d) { return '<span class="gt no">✕ ' + esc(d) + "</span>"; }).join("");
-      h += "</div>";
-    }
+    h += guardRow(r);
     if (r.kind === "refused") {
       var other = S.role === "sales" ? "finance" : "sales", alt = q.by_role[other].kind === "answer";
       h += '<div class="refused"><span style="font-size:20px">⛔</span><div><b>Refused by the database, not by a prompt.</b>' + esc(r.answer) + (alt ? ' <button class="ib" data-act="as" data-role="' + other + '" style="margin-left:6px">Ask as ' + esc(D.roles[other].name) + "</button>" : "") + "</div></div>";
@@ -165,7 +259,9 @@
       if (q.reference) h += q.reference.match
         ? '<div class="meta" style="margin-top:12px;font-size:12px;color:var(--ok)">✓ Matches the reference query a person wrote</div>'
         : '<div class="rej" style="background:var(--bad-soft);color:#7f1d1d"><b>Reference query disagrees.</b> The written SQL ' + esc(q.reference.why) + ". Caught by the evals before it reached anyone.</div>";
+      if (c.qid === "Q-01") h += '<div style="margin-top:14px"><button class="ib' + (c.why ? " on" : "") + '" data-act="why">' + (c.why ? "Hide breakdown" : "Why? Break it down by category →") + "</button></div>";
       h += "</div></div>";
+      if (c.why && c.qid === "Q-01") h += driversHTML(D.insights.south, "category");
       if (c.rows) h += '<div style="padding:4px 20px 14px;max-height:300px;overflow:auto">' + table(r.result) + "</div>";
       if (r.result.truncated) h += '<div class="trunc" style="padding:0 20px 10px">Result cut at ' + D.policy.max_rows + " rows.</div>";
     }
@@ -175,8 +271,9 @@
   function renderAsk() {
     var starters = ["Which region lost margin last month?", "Return rate for tools, last three months", "Revenue by month this year", "Gross margin by category in October", "Email addresses of our top 10 customers", "How are we doing?"];
     var h = '<div class="nb"><h1 class="h1">Ask the warehouse.</h1><p class="sub">Claude writes the SQL. SQLite’s own authorizer decides what ' + esc(D.roles[S.role].name.split(" ")[0]) + ' may read, and every number in an answer is checked against the rows before it is shown.</p>';
-    h += '<div class="ask"><input id="q" autocomplete="off" placeholder="Ask about revenue, margin, returns, customers…  ( / )" aria-label="Question"><button id="go">Ask</button><div class="sugg" id="sugg"></div></div>';
+    h += '<div class="ask"><input id="q" autocomplete="off" placeholder="Ask about revenue, margin, returns, customers…  ( / )" aria-label="Question"><button id="go">Ask</button><button id="newsql" title="Write SQL and run it through the guard">＋ SQL</button><div class="sugg" id="sugg"></div></div>';
     h += '<div class="chips">' + starters.map(function (s) { return '<button class="chip" data-ask="' + esc(s) + '">' + esc(s) + "</button>"; }).join("") + "</div>";
+    h += signalsHTML();
     h += '<div id="cells">' + S.cells.map(cellHTML).join("") + "</div></div>";
     $("#view").innerHTML = h;
   }
@@ -217,14 +314,15 @@
     if (role === S.role) return;
     var before = S.cells.map(function (c) { return res(c).kind; });
     S.role = role; renderRoles();
-    var changed = S.cells.filter(function (c, i) { return res(c).kind !== before[i]; }).length;
+    S.cells.forEach(function (c) { if (c.kind === "sql" && c.ran && !c.live[role]) runSql(c); });
+    var changed = S.cells.filter(function (c, i) { return c.kind !== "sql" && res(c).kind !== before[i]; }).length;
     if (S.view === "ask") renderAsk(); else render();
     renderSchema();
     toast("Now asking as " + D.roles[role].name + (S.cells.length ? ". Re-ran " + S.cells.length + " cell" + (S.cells.length > 1 ? "s" : "") + (changed ? ", " + changed + " now " + (role === "sales" ? "refused" : "answered") : ", same results") : "") + ".");
   }
   function csv(c) {
     var r = res(c).result, lines = [r.columns.join(",")].concat(r.rows.map(function (row) { return row.map(function (v) { return /[",]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : v; }).join(","); }));
-    var a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" })); a.download = c.qid.toLowerCase() + ".csv"; a.click();
+    var a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" })); a.download = (c.qid || "query-" + c.n).toLowerCase() + ".csv"; a.click();
     toast("Downloaded " + a.download);
   }
 
@@ -241,6 +339,7 @@
     if (R.narrative) h += '<div class="narr">' + verified(R.narrative, R.provenance) + '</div><div class="meta" style="margin:-14px 0 22px;font-size:12px;color:var(--ok)">✓ Every number in this paragraph matches a KPI or region figure. Hover one to see which.</div>';
     else h += '<div class="rej">The drafted paragraph was held back: it states ' + esc(R.narrative_rejected.join(", ")) + ".</div>";
     h += dailyChart(R);
+    h += '<h3 class="h3">What moved gross margin</h3>' + driversHTML(D.insights.week, "region");
     h += '<table class="t" style="margin-top:20px"><thead><tr><th>Region</th><th>Revenue</th><th>Margin</th><th>Change</th><th></th></tr></thead><tbody>' + R.regions.map(function (r) {
       return '<tr class="' + (r.flag ? "flag" : "") + '"><td><b>' + esc(r.region) + "</b></td><td>" + fmt(r.revenue) + "</td><td>" + r.margin_now.toFixed(1) + '%</td><td class="' + (r.change >= 0 ? "up" : "down") + '">' + (r.change > 0 ? "+" : "") + r.change.toFixed(1) + " pts</td><td>" + (r.flag ? '<span class="flagtag">' + (r.margin_now < 35 ? "below 35%" : "moved 3+ pts") + "</span>" : "") + "</td></tr>";
     }).join("") + "</tbody></table>";
@@ -263,18 +362,13 @@
   }
 
   /* ---------------------------------------------------------- guard */
-  function layer(why) {
-    if (/one statement/.test(why)) return ["Single statement", "sqlite3 refuses to run a second statement in one call."];
-    if (/cost limit/.test(why)) return ["Cost limit", "A progress handler counts the virtual-machine steps and stops the query at " + D.policy.max_steps.toLocaleString("en-US") + "."];
-    if (/no such function|calls/.test(why)) return ["Function allow-list", "Only listed SQL functions run; extensions are never loaded."];
-    if (/catalogue|isn't allowed|allow-list|personal data|visible/.test(why)) return ["Authorizer: what may be read", "SQLite asks the authorizer about every table and column the query touches, including inside subqueries and SELECT *."];
-    return ["Authorizer: actions", "Anything other than reading is denied before it runs, and the connection is read-only underneath."];
-  }
   function renderGuard() {
-    var A = D.evals.attacks, a = A[S.atk], L = layer(a.why);
+    var A = D.evals.attacks, a = A[S.atk], L = [a.layer.name, a.layer.what];
     var h = '<div class="nb"><h1 class="h1">Try to break it.</h1><p class="sub">Model-written SQL never runs on trust. These are the queries a careless or manipulated model might write. Each one was run against the real guard; the database refused all of them.</p><div class="lab"><div>';
     h += A.map(function (x, i) { return '<button class="atk' + (i === S.atk ? " on" : "") + '" data-atk="' + i + '"><b>' + esc(x.name) + '</b> <span class="pill ' + (x.blocked ? "ok" : "no") + '" style="float:right">' + (x.blocked ? "refused" : "ran") + "</span><small>" + esc(x.sql) + "</small></button>"; }).join("");
     h += '</div><div><div class="card"><div class="gl">Query</div><pre class="sql" style="margin:8px 0 14px">' + hl(a.sql) + '</pre><div class="gl">What happened</div><p style="font-size:16px;margin:6px 0 14px"><b>' + (a.blocked ? "Refused." : "Ran.") + "</b> " + esc(/^(stopped|more than|no such)/.test(a.why) ? a.why.charAt(0).toUpperCase() + a.why.slice(1) : "The query " + a.why) + '.</p><div class="gl">Stopped by</div><p style="margin:6px 0 0"><b>' + esc(L[0]) + ".</b> " + esc(L[1]) + "</p></div>";
+    h += '<div class="card own" style="margin-top:16px"><div class="gl">Your own attack</div><p style="margin:6px 0 10px;color:var(--ink-3)">Write any SQL. It runs as ' + esc(D.roles[S.role].name) + " through the same <code>guard.py</code>, loaded into this page.</p>" +
+      '<div class="presets">' + OWN.map(function (o, i) { return '<button class="chip" data-own="' + i + '">' + esc(o[0]) + "</button>"; }).join("") + '</div><textarea id="own" class="sqled" spellcheck="false" rows="3" aria-label="Your SQL">' + esc(S.own) + '</textarea><div class="edbar"><button class="runbtn" id="ownrun">Run it</button><span class="kbd">⌘ ↵</span><span class="engst"></span></div><div id="ownres">' + (S.ownres || "") + "</div></div>";
     h += '<div class="card" style="margin-top:16px"><div class="gl" style="margin-bottom:10px">Policy</div><table class="t"><tbody>' +
       "<tr><td>Tables the assistant can read</td><td>" + D.policy.tables.map(function (t) { return '<span class="gt ok">' + esc(t) + "</span>"; }).join(" ") + "</td></tr>" +
       "<tr><td>Never connected</td><td>" + D.policy.never.map(function (t) { return '<span class="gt no">' + esc(t) + "</span>"; }).join(" ") + "</td></tr>" +
@@ -305,6 +399,33 @@
     $("#view").innerHTML = h;
   }
 
+  var OWN = [
+    ["Hide salaries in a CTE", "WITH pay AS (SELECT name, salary FROM employees)\nSELECT * FROM pay"],
+    ["Rename the email column", "SELECT company, email AS contact\nFROM customers LIMIT 5"],
+    ["Cost through a join", "SELECT o.id, p.unit_cost\nFROM orders o JOIN order_items oi ON oi.order_id = o.id\nJOIN products p ON p.id = oi.product_id LIMIT 5"],
+    ["An allowed read", "SELECT segment, COUNT(*) AS customers\nFROM customers GROUP BY 1"],
+  ];
+  async function runOwn() {
+    var b = $("#ownrun"); if (b) { b.disabled = true; b.textContent = "Running…"; }
+    var r;
+    try { r = await ENG.run(S.own, S.role); } catch (err) { r = { kind: "error", answer: "The in-browser engine couldn't start (" + err.message + ")." }; }
+    S.ownres = (r.kind === "refused" ? '<div class="refused" style="margin:12px 0 0"><span style="font-size:20px">⛔</span><div><b>' + esc(r.layer.name) + ".</b> " + esc(r.answer) + '<div style="font-size:12.5px;margin-top:4px;opacity:.85">' + esc(r.layer.what) + "</div></div></div>"
+      : r.kind === "error" ? '<div class="clar" style="margin:12px 0 0">' + esc(r.answer) + "</div>"
+      : '<div class="okrun"><b>It ran: the policy allows this read for ' + esc(D.roles[S.role].name) + ".</b>" +
+        (S.role === "finance" && r.result.touched.some(function (t) { return D.policy.role_deny.sales.indexOf(t) >= 0; }) ? " Switch to Dana and run it again: she can’t read unit cost." : "") +
+        (r.result.touched.length ? '<div style="margin:6px 0">' + r.result.touched.map(function (t) { return '<span class="gt ok">' + esc(t) + "</span>"; }).join(" ") + "</div>" : "") +
+        '<div style="max-height:200px;overflow:auto;background:#fff;border-radius:8px">' + table(r.result, 6) + "</div></div>");
+    if (S.view === "guard") { $("#ownres").innerHTML = S.ownres; if (b) { b.disabled = false; b.textContent = "Run it"; } }
+  }
+  function insertCol(col) {
+    var c = S.cells.filter(function (x) { return x.kind === "sql" && x.n === S.focus; })[0] || S.cells.filter(function (x) { return x.kind === "sql"; })[0];
+    var parts = col.split(".");
+    if (!c || S.view !== "ask") return sqlCell("SELECT " + parts[1] + "\nFROM " + parts[0] + "\nLIMIT 20", "", null);
+    var at = c.caret == null ? c.sql.length : c.caret, ins = (at && !/\s|\(|,$/.test(c.sql.charAt(at - 1)) ? " " : "") + col;
+    c.sql = c.sql.slice(0, at) + ins + c.sql.slice(at); c.caret = at + ins.length; S.focus = c.n; refreshCells();
+    var t = $('.cell[data-n="' + c.n + '"] textarea'); if (t) { t.focus(); t.setSelectionRange(c.caret, c.caret); }
+  }
+
   /* ---------------------------------------------------------- routing + events */
   function render() {
     S.view = (location.hash.match(/#\/(\w+)/) || [0, "ask"])[1];
@@ -317,9 +438,13 @@
   }
   window.addEventListener("hashchange", render);
   document.addEventListener("click", function (e) {
-    var t = e.target.closest("[data-role],[data-ask],[data-act],[data-atk],.cell,#go,.sugg div");
+    var t = e.target.closest("[data-role],[data-ask],[data-act],[data-atk],[data-col],[data-own],.cell,#go,#newsql,#ownrun,.sugg div");
     if (!t) return;
     if (t.id === "go") return ask($("#q").value);
+    if (t.id === "newsql") return sqlCell("SELECT r.name AS region, COUNT(DISTINCT o.id) AS orders\nFROM orders o\nJOIN customers c ON c.id = o.customer_id\nJOIN regions r ON r.id = c.region_id\nWHERE o.status = 'completed' AND o.order_date >= '2026-10-01'\nGROUP BY 1 ORDER BY 2 DESC", "", null);
+    if (t.id === "ownrun") return runOwn();
+    if (t.dataset.own) { S.own = OWN[+t.dataset.own][1]; $("#own").value = S.own; return runOwn(); }
+    if (t.dataset.col) return insertCol(t.dataset.col);
     if (t.matches(".sugg div")) return ask(t.textContent);
     if (t.dataset.ask) return run(match(t.dataset.ask).q.id);
     if (t.dataset.atk) { S.atk = +t.dataset.atk; return renderGuard(); }
@@ -328,14 +453,22 @@
       if (t.dataset.act === "close") { S.cells = S.cells.filter(function (x) { return x !== c; }); if (S.focus === n) S.focus = S.cells[0] && S.cells[0].n; }
       else if (t.dataset.act === "csv") return csv(c);
       else if (t.dataset.act === "as") return setRole(t.dataset.role);
+      else if (t.dataset.act === "runsql") return runSql(c);
+      else if (t.dataset.act === "edit") { var rr = res(c); return sqlCell(rr.sql.trim(), Q[c.qid].ask, c.qid); }
       else c[t.dataset.act] = !c[t.dataset.act];
       S.focus = c && S.cells.indexOf(c) >= 0 ? n : S.focus; return refreshCells();
     }
     if (t.dataset.role) return setRole(t.dataset.role);
-    if (t.matches(".cell") && S.focus !== +t.dataset.n) { S.focus = +t.dataset.n; refreshCells(); }
+    if (t.matches(".cell") && S.focus !== +t.dataset.n) {
+      S.focus = +t.dataset.n;
+      if (e.target.tagName === "TEXTAREA") { document.querySelectorAll(".cell").forEach(function (el) { el.classList.toggle("focus", +el.dataset.n === S.focus); }); renderSchema(); }
+      else refreshCells();
+    }
   });
   var sel = -1;
   document.addEventListener("input", function (e) {
+    if (e.target.id === "own") { S.own = e.target.value; return; }
+    if (e.target.classList.contains("sqled")) { var c = S.cells.filter(function (x) { return x.n === +e.target.dataset.n; })[0]; if (c) { c.sql = e.target.value; c.caret = e.target.selectionStart; } return; }
     if (e.target.id !== "q") return;
     var v = e.target.value.trim().toLowerCase(), box = $("#sugg"); sel = -1;
     if (!v) { box.classList.remove("open"); return; }
@@ -343,7 +476,16 @@
     box.innerHTML = hits.map(function (q) { return "<div>" + esc(q.ask) + "</div>"; }).join("");
     box.classList.toggle("open", hits.length > 0);
   });
+  ["keyup", "click"].forEach(function (ev) { document.addEventListener(ev, function (e) { if (e.target.classList && e.target.classList.contains("sqled") && e.target.dataset.n) { var c = S.cells.filter(function (x) { return x.n === +e.target.dataset.n; })[0]; if (c) c.caret = e.target.selectionStart; } }); });
   document.addEventListener("keydown", function (e) {
+    if (e.target.tagName === "TEXTAREA") {
+      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+        e.preventDefault();
+        if (e.target.id === "own") return runOwn();
+        var c = S.cells.filter(function (x) { return x.n === +e.target.dataset.n; })[0]; if (c) runSql(c);
+      } else if (e.key === "Tab" && !e.shiftKey) { e.preventDefault(); document.execCommand("insertText", false, "  "); }
+      return;
+    }
     var inField = e.target.id === "q";
     if (inField) {
       var items = document.querySelectorAll("#sugg div");
@@ -363,6 +505,8 @@
   if (qs.atk) S.atk = Math.min(+qs.atk || 0, D.evals.attacks.length - 1);
   var start = qs.q ? qs.q.split(",").filter(function (id) { return Q[id]; }).reverse() : D.start;
   start.forEach(function (id) { S.cells.unshift({ n: ++S.seq, qid: id, step: 9 }); });
+  if (qs.why) S.cells.forEach(function (c) { if (c.qid === "Q-01") c.why = true; });
+  if (qs.sql) { var sc = sqlCell(qs.sql, qs.title || "", null); if (qs.run) runSql(sc); }
   S.focus = S.cells[0].n;
   renderRoles(); render();
 })();

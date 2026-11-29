@@ -115,3 +115,54 @@ def test_site_payload_has_both_roles_and_traces_numbers():
     assert all(srcs) and any("South" in s for s in srcs)
     assert all(x["src"] for x in p["report"]["provenance"])
     assert next(q for q in p["questions"] if q["id"] == "Q-10")["reference"]["match"] is False
+
+
+def test_signal_scan_finds_the_planted_stories_and_links_them():
+    from quarry import insights
+    sig = insights.scan()
+    found = {(s["metric"], s["segment"], s["month"]) for s in sig}
+    assert found == evals.PLANTED
+    disc = next(s for s in sig if s["metric"] == "Average discount")
+    marg = next(s for s in sig if s["metric"] == "Gross margin")
+    assert marg["id"] in disc["related"] and disc["id"] in marg["related"]
+
+
+def test_margin_drivers_add_up_and_blame_tools():
+    from quarry import insights
+    d = insights.south_margin_drivers()
+    assert abs(sum(p["total"] for p in d["parts"]) - d["change"]) < 0.05
+    top = min(d["parts"], key=lambda p: p["total"])
+    assert top["category"] == "Tools" and abs(top["rate"]) > abs(top["mix"])
+    w = insights.week_drivers()
+    south = next(p for p in w["parts"] if p["region"] == "South")
+    assert south["rate"] > 0 > south["mix"]   # its margin recovered, but its growing share pulled the total down
+
+
+def test_browser_entry_point_runs_the_guard():
+    from quarry import web
+    r = json.loads(web.run("SELECT segment, COUNT(*) n FROM customers GROUP BY 1", "sales"))
+    assert r["kind"] == "answer" and r["chart"]["kind"] == "bar"
+    r = json.loads(web.run("SELECT name, unit_cost FROM products", "sales"))
+    assert r["kind"] == "refused" and r["layer"]["name"] == "Authorizer: what may be read"
+    r = json.loads(web.run("SELECT COUNT(*) FROM order_items a, order_items b", "finance"))
+    assert r["kind"] == "refused" and r["layer"]["name"] == "Cost limit"
+    assert json.loads(web.run("SELEC 1", "sales"))["kind"] == "error"
+
+
+def test_browser_engine_matches_cpython():
+    """The live demo runs guard.py in Pyodide. Same cases, same answers."""
+    import shutil
+    import subprocess
+    from pathlib import Path
+    from quarry import web
+    here = Path(__file__).parent
+    if not shutil.which("node") or not (here / "node_modules" / "pyodide").exists():
+        if __import__("os").environ.get("QUARRY_REQUIRE_ENGINE") == "1":
+            pytest.fail("the browser engine check must run in CI")
+        pytest.skip("needs node and: npm install --no-save --prefix tests pyodide@0.27.7")
+    cases = [[sql, "finance"] for _, sql in evals.ATTACKS]
+    cases += [[q["sql"], role] for q in QUESTIONS if q["sql"] for role in ("sales", "finance")]
+    out = subprocess.run(["node", str(here / "engine_parity.mjs")], input=json.dumps(cases), capture_output=True, text=True, check=True)
+    for (sql, role), got in zip(cases, json.loads(out.stdout)):
+        want = json.loads(web.run(sql, role))
+        assert (got["kind"], got["answer"], got["result"]["rows"]) == (want["kind"], want["answer"], want["result"]["rows"]), sql
