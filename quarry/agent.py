@@ -15,12 +15,13 @@ MODEL = "claude-opus-5-5"
 BY_TEXT = {q["ask"].lower(): q for q in QUESTIONS}
 
 
-def schema_for(role):
+def schema_for(role, policy=None):
     """The schema text Claude sees: only what this role may read."""
-    deny = guard.POLICY["pii"] | guard.POLICY["roles"][role]["deny"]
+    policy = policy or guard.POLICY
+    deny = policy["pii"] | policy["roles"][role]["deny"]
     con = __import__("sqlite3").connect(f"file:{guard.ensure_db()}?mode=ro", uri=True)
     out = []
-    for t in sorted(guard.POLICY["tables"]):
+    for t in sorted(policy["tables"]):
         cols = [c[1] for c in con.execute(f"PRAGMA table_info({t})") if (t, c[1]) not in deny]
         out.append(f"{t}({', '.join(cols)})")
     con.close()
@@ -100,7 +101,7 @@ def template(res):
 
 # ---------------------------------------------------------------- the loop
 
-def live_sql(question, role):  # pragma: no cover - needs an API key
+def live_sql(question, role, policy=None):  # pragma: no cover - needs an API key
     import anthropic
     msg = anthropic.Anthropic().beta.messages.create(
         model=MODEL, max_tokens=900, betas=["server-side-fallback-2026-07-01"], fallbacks="default",
@@ -108,15 +109,15 @@ def live_sql(question, role):  # pragma: no cover - needs an API key
             "type": "object", "additionalProperties": False, "required": ["sql", "answer", "followups"],
             "properties": {"sql": {"type": ["string", "null"]}, "answer": {"type": "string"}, "followups": {"type": "array", "items": {"type": "string"}}}}}},
         system="You write one read-only SQLite SELECT for a sales warehouse, then a two-sentence answer using only numbers the query returns. "
-               "If the question is too vague to answer, set sql to null and ask what they mean. Schema:\n" + schema_for(role),
+               "If the question is too vague to answer, set sql to null and ask what they mean. Schema:\n" + schema_for(role, policy),
         messages=[{"role": "user", "content": question}])
     return json.loads("".join(b.text for b in msg.content if b.type == "text"))
 
 
-def ask(question, role):
+def ask(question, role, policy=None):
     q = BY_TEXT.get(question.strip().lower())
     if os.environ.get("QUARRY_LIVE") == "1":
-        rec = live_sql(question, role)
+        rec = live_sql(question, role, policy)
         sql, followups = rec["sql"], rec["followups"]
         answers = {role: rec["answer"]}
     elif q:
@@ -126,7 +127,7 @@ def ask(question, role):
     out = {"id": q["id"] if q else None, "question": question, "role": role, "sql": sql, "followups": followups}
     if sql is None:
         return dict(out, kind="clarify", answer=answers.get("clarify") or answers.get(role) or "What would you like to know?")
-    res = guard.run(sql, role)
+    res = guard.run(sql, role, policy=policy or guard.POLICY)
     out["result"] = res
     if not res["ok"]:
         why = res["denied"][0] if res["denied"] else res["error"]

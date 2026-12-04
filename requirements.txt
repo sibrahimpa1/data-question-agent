@@ -1,3 +1,7 @@
 # Core and demo use the standard library only.
 pytest>=7
+# The service API (quarry/api.py)
+fastapi<0.130
+httpx<0.29
+uvicorn<0.40
 # Live SQL drafting: anthropic>=1,<2

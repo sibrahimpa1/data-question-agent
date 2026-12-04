@@ -107,6 +107,43 @@ def payload():
         "engine": {"pyodide": PYODIDE, "files": {f"quarry/{f.name}": f.read_text() for f in sorted((ROOT / "quarry").iterdir())
                                                  if f.name in ENGINE_FILES}},
         "start": ["Q-07", "Q-01"],
+        "svc": svc_payload(),
+    }
+
+
+def svc_payload():
+    """The service run (jobs, deliveries, schema decisions, audit), saved for the Governance and
+    Admin pages. Times are the demo clock's, so the page is the same on every build."""
+    import time as _t
+
+    from .platform.logs import RECENT
+    from .service import demo_run
+    RECENT.clear()
+    svc = demo_run()
+    sn = svc.snapshot()
+    when = lambda t: _t.strftime("%a %H:%M", _t.gmtime(t))  # noqa: E731
+    jobs = sn["jobs"]
+    kinds = {}
+    for j in jobs:
+        k = kinds.setdefault(j["kind"], {"kind": j["kind"], "done": 0, "retried": 0, "dead": 0, "dropped": 0})
+        k["done"] += j["status"] == "done"
+        k["retried"] += j["attempts"] > 1 and j["status"] == "done"
+        k["dropped"] += j["status"] == "dropped"
+        k["dead"] += j["status"] == "dead"
+    failed = {r["job"]: r["error"] for r in RECENT if r.get("msg") == "job failed"}
+    notable = [{"id": j["id"], "kind": j["kind"], "status": j["status"], "attempts": j["attempts"], "error": j["last_error"] or failed.get(j["id"]),
+                "at": when(j["created_at"])} for j in reversed(jobs) if j["attempts"] > 1 or j["status"] in ("dead", "dropped")]
+    keep = ("user", "kind", "question", "why", "held", "touched", "rows")
+    return {
+        "answers": [dict({k: a.get(k) for k in keep}, kind=a["_status"], at=when(a["at"])) for a in sorted(sn["answers"], key=lambda a: a["at"])],
+        "deliveries": [{k: d.get(k) for k in ("what", "to", "user", "channel", "cut", "kpis", "narrative")} for d in sn["deliveries"]],
+        "columns": [dict(table=c["table"], column=c["column"], type=c["type"], status=c["_status"]) for c in sn["columns"]],
+        "signals": [{k: x[k] for k in ("id", "metric", "segment", "text")} for x in sn["signals"]],
+        "kinds": sorted(kinds.values(), key=lambda k: k["kind"]), "notable": notable, "counts": svc.jobs.counts(),
+        "audit": [{"at": when(e["at"]), "actor": e["actor"], "role": e["role"], "action": e["action"], "target": e["target"],
+                   "detail": e["detail"], "hash": e["hash"][:10]} for e in sn["audit"]],
+        "verify": sn["verify"], "roles": sn["roles"], "users": sn["users"], "classes": sn["classes"], "settings": sn["settings"],
+        "integrations": sn["integrations"], "logs": [{k: v for k, v in r.items() if k != "ts"} for r in RECENT][-40:],
     }
 
 
@@ -116,7 +153,8 @@ def build(out=ROOT / "site" / "index.html"):
     html = (html.replace("/*CSS*/", (WEB / "style.css").read_text())
                 .replace("/*DATA*/", "window.QUARRY = " + data + ";")
                 .replace("/*ENGINE*/", (WEB / "engine.js").read_text())
-                .replace("/*APP*/", (WEB / "app.js").read_text()))
+                .replace("/*APP*/", (WEB / "app.js").read_text())
+                .replace("/*OPS*/", (WEB / "ops.js").read_text()))
     Path(out).parent.mkdir(exist_ok=True)
     Path(out).write_text(html)
     return str(Path(out).relative_to(ROOT))

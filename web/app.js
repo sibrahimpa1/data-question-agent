@@ -429,9 +429,11 @@
   /* ---------------------------------------------------------- routing + events */
   function render() {
     S.view = (location.hash.match(/#\/(\w+)/) || [0, "ask"])[1];
-    if (["ask", "report", "guard", "evals"].indexOf(S.view) < 0) S.view = "ask";
+    if (["ask", "report", "guard", "evals", "governance", "admin"].indexOf(S.view) < 0) S.view = "ask";
     document.querySelectorAll("#nav a").forEach(function (a) { a.classList.toggle("on", a.dataset.v === S.view); });
-    ({ ask: renderAsk, report: renderReport, guard: renderGuard, evals: renderEvals })[S.view]();
+    ({ ask: renderAsk, report: renderReport, guard: renderGuard, evals: renderEvals,
+       governance: function () { $("#view").innerHTML = window.QuarryOps.governance(D); },
+       admin: function () { $("#view").innerHTML = window.QuarryOps.admin(D); } })[S.view]();
     if (render.last !== S.view) $("#view").scrollTop = 0;
     render.last = S.view;
     renderSchema();
@@ -496,7 +498,7 @@
     }
     if (e.metaKey || e.ctrlKey ? e.key === "k" : e.key === "/") { e.preventDefault(); if (S.view !== "ask") location.hash = "#/ask"; setTimeout(function () { $("#q").focus(); }, 0); }
     else if (e.key === "r" || e.key === "R") setRole(S.role === "sales" ? "finance" : "sales");
-    else if (/^[1-4]$/.test(e.key)) location.hash = "#/" + ["ask", "report", "guard", "evals"][+e.key - 1];
+    else if (/^[1-6]$/.test(e.key)) location.hash = "#/" + ["ask", "report", "guard", "evals", "governance", "admin"][+e.key - 1];
   });
 
   // Links can open a state: #/ask?as=sales&q=Q-01,Q-07 (first id on top), #/guard?atk=6

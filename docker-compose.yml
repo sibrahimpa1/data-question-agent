@@ -1,0 +1,6 @@
+services:
+  quarry:
+    build: .
+    ports: ["8005:8000"]
+    env_file: [.env]
+    volumes: ["./var:/app/var"]
