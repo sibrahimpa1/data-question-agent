@@ -45,6 +45,8 @@ Around the agent is a small production-shaped service (`quarry/service.py`, `qua
 - **Roles and a hash-chained audit log.** Each entry carries the hash of the one before, so an edited or deleted entry breaks the chain. What a person may *read* is still decided by the guard's policy for their data role.
 - **Adapters with mocks** for the warehouse (Snowflake), Claude, Slack and email; **structured JSON logs**; SQLite for the service's own state.
 
+![Governance: every question with how it ended](docs/screenshots/governance.png)
+
 ![Admin: jobs, retries, roles, integrations and the audit chain](docs/screenshots/admin.png)
 
 | Role | Can |
