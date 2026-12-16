@@ -76,6 +76,12 @@ WHERE o.status='completed' GROUP BY c.id ORDER BY revenue DESC LIMIT 10""",
      "sql": f"""SELECT c.company, ROUND(SUM({REV}),2) AS revenue, COUNT(DISTINCT o.id) AS orders {JOIN} JOIN customers c ON c.id=o.customer_id
 WHERE o.status='completed' AND o.order_date >= '2026-01-01' GROUP BY c.id ORDER BY revenue DESC LIMIT 10""",
      "followups": []},
+    {"id": "Q-16", "ask": "Revenue by channel last month", "role": "sales",
+     "sql": f"""SELECT o.channel, ROUND(SUM({REV}),2) AS revenue {JOIN} WHERE substr(o.order_date,1,7)='2026-10' GROUP BY o.channel ORDER BY revenue DESC""",
+     "followups": ["Average order value by channel this year"]},
+    {"id": "Q-17", "ask": "Web revenue in Q3", "role": "sales",
+     "sql": f"""SELECT ROUND(SUM({REV}),2) AS web_revenue {JOIN} WHERE o.channel='Web' AND o.order_date BETWEEN '2026-07-01' AND '2026-09-30'""",
+     "followups": ["Revenue by month this year"]},
 ]
 
 # Reference queries, written by a person, for the evals. Same meaning, written independently.
@@ -86,4 +92,6 @@ REFERENCE = {
     "Q-08": "SELECT c.segment, COUNT(*) n FROM customers c WHERE c.id IN (SELECT customer_id FROM orders WHERE status='completed' AND order_date >= '2026-07-01' AND order_date <= '2026-09-30') GROUP BY 1 ORDER BY n DESC",
     "Q-10": f"SELECT ROUND(SUM({REV}),2) {JOIN} WHERE o.status='completed' AND o.order_date BETWEEN '2026-10-01' AND '2026-10-31'",
     "Q-15": f"SELECT c.company, ROUND(SUM({REV}),2) r, COUNT(DISTINCT o.id) {JOIN} JOIN customers c ON c.id=o.customer_id WHERE o.status='completed' AND o.order_date >= '2026-01-01' GROUP BY c.id ORDER BY r DESC LIMIT 10",
+    "Q-16": f"SELECT o.channel, ROUND(SUM({REV}),2) r {JOIN} WHERE o.status='completed' AND o.order_date BETWEEN '2026-10-01' AND '2026-10-31' GROUP BY 1 ORDER BY r DESC",
+    "Q-17": f"SELECT ROUND(SUM({REV}),2) {JOIN} WHERE o.status='completed' AND o.channel='Web' AND o.order_date BETWEEN '2026-07-01' AND '2026-09-30'",
 }

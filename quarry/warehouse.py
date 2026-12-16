@@ -95,5 +95,36 @@ def build(path=DB):
     return path
 
 
+# Loads from upstream (dbt, Fivetran, the ERP export). Each one is applied to a copy of the warehouse, so
+# the demo and tests can show numbers moving after a load without touching the base file.
+LOADS = {
+    "L-1102-0630": "The ERP pushes late cancellations for October Web orders (chargebacks) and two new columns upstream "
+                   "added: customers.tax_id and orders.coupon_code.",
+    "L-1102-1200": "A routine refresh; no rows change.",
+}
+
+
+def apply_load(src, dst, load_id):
+    import shutil
+    if load_id not in LOADS:
+        raise KeyError(load_id)
+    dst = Path(dst)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(src, dst)
+    con = sqlite3.connect(dst)
+    cols = {c[1] for c in con.execute("PRAGMA table_info(orders)")}
+    if load_id == "L-1102-0630" and "coupon_code" not in cols:
+        con.execute("ALTER TABLE customers ADD COLUMN tax_id TEXT")
+        con.execute("ALTER TABLE orders ADD COLUMN coupon_code TEXT")
+        con.execute("UPDATE customers SET tax_id = printf('US-%09d', id * 7919 % 1000000000)")
+        con.execute("UPDATE orders SET coupon_code = 'FALL' || (id % 3 + 1) * 5 WHERE order_date >= '2026-10-01' AND id % 4 = 0")
+        late = [r[0] for r in con.execute("""SELECT id FROM orders WHERE channel='Web' AND status='completed'
+            AND order_date BETWEEN '2026-10-20' AND '2026-10-31' ORDER BY id LIMIT 14""")]
+        con.executemany("UPDATE orders SET status='cancelled' WHERE id=?", [(i,) for i in late])
+    con.commit()
+    con.close()
+    return dst
+
+
 if __name__ == "__main__":
     print(build())

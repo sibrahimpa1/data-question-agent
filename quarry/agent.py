@@ -114,9 +114,13 @@ def live_sql(question, role, policy=None):  # pragma: no cover - needs an API ke
     return json.loads("".join(b.text for b in msg.content if b.type == "text"))
 
 
-def ask(question, role, policy=None):
+def ask(question, role, policy=None, db=None, sql=None, rewrite=None):
+    """sql: a verified query to use instead of Claude's. rewrite(sql) -> (sql, note or None): the service's
+    metric definitions, applied before the query runs."""
     q = BY_TEXT.get(question.strip().lower())
-    if os.environ.get("QUARRY_LIVE") == "1":
+    if sql is not None:
+        followups, answers = (q["followups"], RECORDED.get(q["id"], {})) if q else ([], {})
+    elif os.environ.get("QUARRY_LIVE") == "1":
         rec = live_sql(question, role, policy)
         sql, followups = rec["sql"], rec["followups"]
         answers = {role: rec["answer"]}
@@ -127,7 +131,11 @@ def ask(question, role, policy=None):
     out = {"id": q["id"] if q else None, "question": question, "role": role, "sql": sql, "followups": followups}
     if sql is None:
         return dict(out, kind="clarify", answer=answers.get("clarify") or answers.get(role) or "What would you like to know?")
-    res = guard.run(sql, role, policy=policy or guard.POLICY)
+    if rewrite:
+        sql, note = rewrite(sql)
+        if note:
+            out.update(sql=sql, definition=note)
+    res = guard.run(sql, role, db=db or guard.DB, policy=policy or guard.POLICY)
     out["result"] = res
     if not res["ok"]:
         why = res["denied"][0] if res["denied"] else res["error"]

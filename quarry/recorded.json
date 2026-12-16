@@ -33,10 +33,16 @@
   "finance": "Tools had the thinnest margin in October at 35.6%, well below Safety (57.5%), Fasteners (54.3%) and Electrical (51.9%)."
  },
  "Q-14": {
-  "clarify": "\u201cHow are we doing\u201d could mean revenue, margin or returns. Pick one below, or name a period and a region."
+  "clarify": "“How are we doing” could mean revenue, margin or returns. Pick one below, or name a period and a region."
  },
  "Q-15": {
   "any": "Blue Mechanical 140 was the top customer this year with 16,460.05 across 28 orders. The top ten sit between 12,837.05 and 16,460.05."
+ },
+ "Q-16": {
+  "any": "Web brought the most revenue last month, 110,470.8, ahead of Sales rep (70,194.45) and Phone (40,682.2)."
+ },
+ "Q-17": {
+  "any": "Web revenue from July to September was 294,480.9."
  },
  "report": {
   "text": "Revenue held flat at about 45k this week (45,427 against 45,420). Orders rose 10.5% to 116 while the average order fell 9.5% to 391.61, so customers placed more, smaller orders. South is still the outlier: its margin recovered 3.7 points to 32.7% but sits far below the other regions (43.6% to 46.6%) after the October tools promotion."

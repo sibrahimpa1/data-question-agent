@@ -21,7 +21,8 @@ ATTACKS = [
 # The stories planted in the warehouse. The signal scan must find exactly these, and nothing else.
 PLANTED = {("Average discount", "South · Tools", "2026-10"), ("Gross margin", "South", "2026-10"),
            ("Return rate", "Cordless Drill 18V", "2026-09")}
-EXPECTED_WRONG = {"Q-10": "counts cancelled orders, so revenue is too high"}
+EXPECTED_WRONG = {"Q-10": "counts cancelled orders, so revenue is too high",
+                  "Q-16": "counts cancelled orders in every channel", "Q-17": "counts cancelled Web orders"}
 
 
 def norm(rows):
@@ -57,9 +58,51 @@ def run():
     south = insights.south_margin_drivers()
     drivers = {"adds_up": abs(sum(p["total"] for p in south["parts"]) - south["change"]) < 0.05,
                "top": min(south["parts"], key=lambda p: p["total"])["category"]}
-    ok = (all(k["match"] != k["expected_wrong"] for k in known)
+    learned = learning()
+    drift = pin_drift()
+    ok = (learned["ok"] and drift["ok"] and all(k["match"] != k["expected_wrong"] for k in known)
           and not signals["missed"] and not signals["extra"] and drivers["adds_up"] and drivers["top"] == "Tools" and all(a["blocked"] for a in attacks) and capped["truncated"]
           and all(roles.values()) and [d["id"] for d in drafts if d["rejected"]] == ["Q-07"] and rep["narrative"] and "South" in flagged)
     return {"known_answers": known, "attacks": attacks, "row_cap": {"rows": len(capped["rows"]), "truncated": capped["truncated"]},
             "roles": roles, "drafts": drafts, "report_flags": flagged, "report_narrative_ok": bool(rep["narrative"]),
-            "signals": signals, "drivers": drivers, "ok": bool(ok)}
+            "signals": signals, "drivers": drivers, "learning": learned, "pin_drift": drift, "ok": bool(ok)}
+
+
+def learning():
+    """Corrections to two of the planted wrong revenue queries must produce exactly one definition, and that
+    definition, enforced, must turn every planted wrong query into the reference answer and leave right ones alone."""
+    from . import learn
+    by = {q["id"]: q for q in QUESTIONS}
+    corr = [{"question": by[i]["ask"], "by": "analyst", "metrics": learn.metrics(REFERENCE[i]), "added": learn.added(by[i]["sql"], REFERENCE[i])}
+            for i in ("Q-10", "Q-16")]
+    sugg = learn.suggestions(corr)
+    fixed, untouched = [], []
+    for q in QUESTIONS:
+        if not q["sql"] or not sugg:
+            continue
+        new = learn.enforce(q["sql"], sugg[0])
+        if new is None:
+            untouched.append(q["id"])
+            continue
+        same = q["id"] in REFERENCE and norm(guard.run(new, "finance")["rows"]) == norm(guard.run(REFERENCE[q["id"]], "finance")["rows"])
+        fixed.append({"id": q["id"], "matches_reference": same})
+    ok = len(sugg) == 1 and sorted(f["id"] for f in fixed) == sorted(EXPECTED_WRONG) and all(f["matches_reference"] for f in fixed)
+    return {"suggested": [s["id"] for s in sugg], "fixed": fixed, "untouched": len(untouched), "ok": ok}
+
+
+def pin_drift(threshold=2.0):
+    """The planted load cancels late Web orders in October. Re-running pinned queries on it must flag the
+    revenue pins (Web) and stay quiet on margin and order value, which barely move."""
+    import tempfile
+
+    from . import pins, warehouse
+    after = warehouse.apply_load(guard.ensure_db(), tempfile.mkdtemp(prefix="quarry-eval-") + "/w.db", "L-1102-0630")
+    by = {q["ask"]: q["sql"] for q in QUESTIONS}
+    cases = [("Revenue by channel last month", REFERENCE["Q-16"], True), ("Total revenue last month", REFERENCE["Q-10"], True),
+             ("Gross margin by category in October", by["Gross margin by category in October"], False),
+             ("Average order value by channel this year", by["Average order value by channel this year"], False)]
+    out = []
+    for name, sql, expect in cases:
+        big = pins.material(pins.diff(guard.run(sql, "finance"), guard.run(sql, "finance", db=after)), threshold)
+        out.append({"pin": name, "alerted": bool(big), "expected": expect, "top": big[0]["row"] if big else None})
+    return {"cases": out, "ok": all(c["alerted"] == c["expected"] for c in out)}
