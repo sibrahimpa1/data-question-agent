@@ -133,7 +133,7 @@ def svc_payload():
     failed = {r["job"]: r["error"] for r in RECENT if r.get("msg") == "job failed"}
     notable = [{"id": j["id"], "kind": j["kind"], "status": j["status"], "attempts": j["attempts"], "error": j["last_error"] or failed.get(j["id"]),
                 "at": when(j["created_at"])} for j in reversed(jobs) if j["attempts"] > 1 or j["status"] in ("dead", "dropped")]
-    keep = ("user", "kind", "question", "why", "held", "touched", "rows")
+    keep = ("user", "kind", "question", "why", "held", "touched", "rows", "verified_by", "definition")
     return {
         "answers": [dict({k: a.get(k) for k in keep}, kind=a["_status"], at=when(a["at"])) for a in sorted(sn["answers"], key=lambda a: a["at"])],
         "deliveries": [{k: d.get(k) for k in ("what", "to", "user", "channel", "cut", "kpis", "narrative")} for d in sn["deliveries"]],
@@ -144,6 +144,37 @@ def svc_payload():
                    "detail": e["detail"], "hash": e["hash"][:10]} for e in sn["audit"]],
         "verify": sn["verify"], "roles": sn["roles"], "users": sn["users"], "classes": sn["classes"], "settings": sn["settings"],
         "integrations": sn["integrations"], "logs": [{k: v for k, v in r.items() if k != "ts"} for r in RECENT][-40:],
+        **round_two(svc, sn, when),
+    }
+
+
+def round_two(svc, sn, when):
+    """Pins and their runs per load, corrections, the learned definition with its what-if, loads, webhooks, keys."""
+    from .service import qkey
+    pins = [{"id": p["id"], "owner": p["owner"], "title": p["title"], "status": p["_status"], "sql": p["sql"], "paused_why": p.get("paused_why"),
+             "columns": p["columns"], "rows": p["rows"][:12], "pinned": when(p["at"]),
+             "history": [dict({k: h.get(k) for k in ("load", "outcome", "material", "why")}, at=when(h["at"]), changes=(h.get("changes") or [])[:6])
+                         for h in p["history"]]} for p in sn["pins"]]
+    corr = [dict({k: c[k] for k in ("question", "by", "verdict", "note", "old_sql", "sql", "added", "before", "after", "change_pct")}, at=when(c["at"]))
+            for c in sorted(sn["corrections"], key=lambda c: c["at"])]
+    defs = [dict({k: d[k] for k in ("id", "text", "metric", "column", "value", "questions", "applied_by", "affected")}, status=d["_status"], at=when(d["at"]),
+                 what_if=d.get("what_if", [])) for d in sn["definitions"]]
+    by_q = {}
+    for c in corr:
+        by_q[qkey(c["question"])] = {"by": c["by"], "verdict": c["verdict"], "before": c["before"], "after": c["after"], "note": c["note"]}
+    for a in sn["answers"]:
+        if a.get("definition") and qkey(a["question"]) not in by_q:
+            by_q[qkey(a["question"])] = {"by": "ravi", "verdict": "definition", "after": (a.get("result") or [[None]])[0][0], "note": a["definition"]}
+    return {
+        "pins": pins, "corrections": corr, "definitions": defs, "reviewed": by_q,
+        "loads": [dict({k: x.get(k) for k in ("load", "what", "tables")}, status=x["_status"], received=when(x["received"]),
+                       applied=when(x["applied"]) if x.get("applied") else None) for x in sn["loads"]],
+        "webhook_log": [dict({k: h[k] for k in ("source", "event_id", "outcome", "reason")}, at=when(h["at"])) for h in reversed(sn["webhook_log"])],
+        "webhook_out": [dict({k: d.get(k) for k in ("url", "event", "ok", "error")}, at=when(int(d["at"]))) for d in sn["webhook_deliveries"]],
+        "webhooks": [{k: w[k] for k in ("id", "url", "events", "secret")} for w in sn["webhooks"]],
+        "keys": [dict({k: x[k] for k in ("id", "prefix", "user_id", "label", "created_by")}, revoked=bool(x["revoked_at"])) for x in sn["keys"]],
+        "settings_ranges": {k: list(v) for k, v in __import__("quarry.service", fromlist=["RANGES"]).RANGES.items()},
+        "schema_version": sn["schema_version"],
     }
 
 
@@ -154,7 +185,8 @@ def build(out=ROOT / "site" / "index.html"):
                 .replace("/*DATA*/", "window.QUARRY = " + data + ";")
                 .replace("/*ENGINE*/", (WEB / "engine.js").read_text())
                 .replace("/*APP*/", (WEB / "app.js").read_text())
-                .replace("/*OPS*/", (WEB / "ops.js").read_text()))
+                .replace("/*OPS*/", (WEB / "ops.js").read_text())
+                .replace("/*DESK*/", (WEB / "desk.js").read_text()))
     Path(out).parent.mkdir(exist_ok=True)
     Path(out).write_text(html)
     return str(Path(out).relative_to(ROOT))

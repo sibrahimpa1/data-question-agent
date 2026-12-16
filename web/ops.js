@@ -19,6 +19,8 @@ window.QuarryOps = (function () {
     h += '<div class="card" style="margin-top:16px"><div class="gl">Question log</div><table class="t qlog"><thead><tr><th>Asked</th><th>Who</th><th>Question</th><th>Outcome</th></tr></thead><tbody>' + V.answers.map(function (a) {
       var k = KIND[a.kind] || ["amb", a.kind];
       var note = a.why ? "Refused: the query " + a.why + "." : a.held ? "Claude's draft " + a.held + "; a plain answer from the rows was shown." : a.kind === "answer" ? "Read " + a.touched.length + " columns, " + a.rows + " rows." : "";
+      if (a.verified_by) note += " Answered with the query " + U[a.verified_by].name + " verified.";
+      if (a.definition) note += " The revenue definition was applied before the query ran.";
       return "<tr><td class=\"m\">" + esc(a.at) + "</td><td>" + who(a.user) + "</td><td>" + esc(a.question) + (note ? '<div class="mini">' + esc(note) + "</div>" : "") + "</td><td>" + pill(a.held ? "amb" : k[0], a.held ? "held back" : k[1]) + "</td></tr>";
     }).join("") + '</tbody></table><p class="mini" style="margin:10px 0 0">Dana asked the margin question twice; it was answered once. The first question waited out a Claude 529 and was retried. Lena is an admin and can’t query data at all.</p></div>';
     h += '<div class="grid2" style="margin-top:16px"><div class="card"><div class="gl">New columns in the warehouse</div><p class="mini" style="margin:0 0 10px">The nightly sync lists the warehouse’s columns. Anything the policy has never seen is denied to every role and left out of the schema Claude sees, until an admin classifies it.</p><table class="t"><tbody>' + V.columns.map(function (c) {
@@ -55,6 +57,20 @@ window.QuarryOps = (function () {
     h += '<div class="card"><div class="gl">Integrations</div><table class="t"><tbody>' + V.integrations.map(function (a) {
       return "<tr><td><b>" + esc(a.name) + '</b></td><td>' + pill("amb", a.mode) + '</td><td class="n">' + a.calls + '</td><td class="m mini">' + esc(a.env.join(" ")) + "</td></tr>";
     }).join("") + "</tbody></table></div></div></div>";
+    h += '<div class="grid2" style="margin-top:16px"><div class="card"><div class="gl">API keys</div><table class="t"><tbody>' + V.keys.map(function (k) {
+      return '<tr><td class="m">' + esc(k.prefix) + "…</td><td>" + esc(k.label) + '<div class="mini">acts as ' + esc(V.users[k.user_id].name) + ", created by " + esc(V.users[k.created_by].name) + "</div></td><td style=\"text-align:right\">" + pill(k.revoked ? "no" : "ok", k.revoked ? "revoked" : "active") + "</td></tr>";
+    }).join("") + '</tbody></table><p class="mini" style="margin:10px 0 0">Shown once, stored as a SHA-256 hash. A key acts as its user, so the same role checks and guard policy apply to a script. Every caller has a token-bucket rate limit (' + esc(V.settings.rate_per_minute) + " a minute).</p>" +
+      '<div class="gl" style="margin-top:14px">Settings, with allowed ranges</div><table class="t"><tbody>' + Object.keys(V.settings_ranges).map(function (k) {
+        return '<tr><td class="m">' + esc(k) + '</td><td class="n">' + esc(V.settings[k]) + '</td><td class="mini">' + esc(V.settings_ranges[k].join(" to ")) + "</td></tr>";
+      }).join("") + '</tbody></table><p class="mini" style="margin:8px 0 0">Database schema at migration ' + esc(V.schema_version) + ".</p></div>";
+    h += '<div class="card"><div class="gl">Outgoing webhooks</div>' + V.webhooks.map(function (w) {
+      return '<div class="jobrow"><span class="m">' + esc(w.url) + '</span><div class="mini">' + esc(w.events.join(", ")) + " · secret " + esc(w.secret) + "</div></div>";
+    }).join("") + '<table class="t" style="margin-top:8px"><tbody>' + V.webhook_out.map(function (d) {
+      return '<tr><td class="m">' + esc(d.at) + '</td><td class="m">' + esc(d.event) + '</td><td style="text-align:right">' + pill(d.ok ? "ok" : "no", d.ok ? "delivered" : "503, retried") + "</td></tr>";
+    }).join("") + '</tbody></table><p class="mini" style="margin:10px 0 0">Signed with HMAC-SHA256 over the timestamp and body (<code>X-Quarry-Signature</code>), retried with backoff, once per event id.</p>' +
+      '<div class="gl" style="margin-top:14px">Incoming: warehouse loads</div><table class="t"><tbody>' + V.webhook_log.map(function (w) {
+        return '<tr><td class="m">' + esc(w.at) + '</td><td class="m">' + esc(w.event_id || "—") + '</td><td style="text-align:right">' + pill(w.outcome === "accepted" ? "ok" : w.outcome === "duplicate" ? "amb" : "no", w.outcome + (w.reason ? ": " + w.reason : "")) + "</td></tr>";
+      }).join("") + "</tbody></table></div></div>";
     h += '<div class="card" style="margin-top:16px"><div class="gl">Audit log, newest first</div><div class="audit">' + V.audit.slice(0, 14).map(function (e) {
       var d = e.detail || {}, extra = d.why || d.question || d["class"] || d.error || (d.to != null ? JSON.stringify(d.to) : "") || "";
       return '<div class="arow"><span class="m">' + esc(e.at) + '</span><span class="act' + (e.action === "refused" ? " badc" : "") + '">' + esc(e.action) + "</span><span>" + esc(e.actor) + (e.target ? ' <span class="mute">' + esc(e.target) + "</span>" : "") + (extra ? '<div class="mini">' + esc(String(extra).slice(0, 120)) + "</div>" : "") + '</span><span class="m mute">' + esc(e.hash) + "</span></div>";

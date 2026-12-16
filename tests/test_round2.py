@@ -80,7 +80,7 @@ def test_definition_suggested_what_if_and_applied_by_the_analyst_only():
 
 def test_signed_load_webhook_is_handled_once_and_refuses_forgeries():
     s, clock = make()
-    evt = {"load": "L-1102-0630", "tables": ["orders"]}
+    evt = {"load": "L-0861", "tables": ["orders"]}
     h, body = signed(s, evt)
     assert s.load_webhook(h, body)["duplicate"] is False
     assert s.load_webhook(h, body) == {"duplicate": True}
@@ -89,7 +89,7 @@ def test_signed_load_webhook_is_handled_once_and_refuses_forgeries():
     with pytest.raises(PermissionError):
         s.load_webhook(*signed(s, evt, at=clock.t - 3600, load_id="L-y"))   # outside the age window
     drain(s, clock)
-    assert [x["load"] for x in s.s.list("loads", "applied")] == ["L-1102-0630"]
+    assert [x["load"] for x in s.s.list("loads", "applied")] == ["L-0861"]
     assert {c["column"] for c in s.s.list("columns", limit=100)} == {"tax_id", "coupon_code"}  # quarantined by the load's sync
 
 
@@ -102,7 +102,7 @@ def test_load_re_runs_pins_alerts_once_only_past_threshold_and_pauses_what_owner
         s.pin("marco", a["key"])
     aov = asked(s, "dana", "Average order value by channel this year", clock)
     s.pin("dana", aov["key"])
-    s.load_webhook(*signed(s, {"load": "L-1102-0630"}))
+    s.load_webhook(*signed(s, {"load": "L-0861"}))
     drain(s, clock, 10)
     by = {p["title"]: p for p in s.s.list("pins", limit=100)}
     assert by["Revenue by channel last month"]["_status"] == "changed"
@@ -115,7 +115,7 @@ def test_load_re_runs_pins_alerts_once_only_past_threshold_and_pauses_what_owner
     s.classify("lena", "orders.coupon_code", "allowed")
     p = s.pin("dana", sql=COUPON_SQL, title="Coupons")
     s.classify("lena", "orders.coupon_code", "finance")
-    s.load_webhook(*signed(s, {"load": "L-1102-1200"}))
+    s.load_webhook(*signed(s, {"load": "L-0862"}))
     drain(s, clock, 10)
     p = s.s.get("pins", p["id"])
     assert p["_status"] == "paused" and "coupon_code" in p["paused_why"]
@@ -201,7 +201,7 @@ def test_api_keys_rate_limits_and_new_endpoints():
     assert c.get("/api/answers?q=revenue", headers={"X-User": "marco"}).json()["total"] == 1
     assert c.post("/api/pins", json={"answer": akey}, headers={"X-User": "ravi"}).status_code == 201
     assert len(c.get("/api/pins", headers={"X-User": "ravi"}).json()) == 1
-    h, body = signed(s, {"load": "L-1102-0630"})
+    h, body = signed(s, {"load": "L-0861"})
     assert c.post("/api/hooks/warehouse", content=body, headers=h).status_code == 202
     assert c.post("/api/hooks/warehouse", content=body, headers=dict(h, **{"X-Quarry-Signature": "0" * 64, "X-Load-Id": "z"})).status_code == 401
     assert c.get("/api/export/audit.csv", headers={"X-User": "lena"}).text.startswith("seq,actor")
@@ -225,3 +225,16 @@ def test_demo_round_two_story():
     out = [h["outcome"] for h in sn["webhook_log"]]
     assert sorted(out) == ["accepted", "accepted", "duplicate", "rejected"]
     assert [d["ok"] for d in sn["webhook_deliveries"]][:2] == [False, True]   # a 503, then the retry
+
+
+def test_live_page_carries_round_two():
+    from pathlib import Path
+
+    from quarry import sitebuild
+    v = sitebuild.svc_payload()
+    assert {p["status"] for p in v["pins"]} == {"active", "paused"}
+    assert v["definitions"][0]["what_if"][0]["question"] == "Web revenue in Q3"
+    assert v["reviewed"]["total revenue last month"]["after"] == 213940.95
+    html = (Path(__file__).resolve().parent.parent / "site" / "index.html").read_text()
+    for marker in ('id="ticker"', 'class="sheets"', "QuarryDesk", "data-v=\"pins\"", "data-v=\"review\"", "round2-evals", "quarry.tour.v2"):
+        assert marker in html, marker

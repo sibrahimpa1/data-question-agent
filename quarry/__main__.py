@@ -39,6 +39,9 @@ def demo():
     print(f"\nEvals: {sum(a['blocked'] for a in e['attacks'])}/{len(e['attacks'])} attacks refused; "
           f"known answers {'as expected' if all(k['match'] != k['expected_wrong'] for k in e['known_answers']) else 'WRONG'}; "
           f"wrong SQL caught: {', '.join(k['id'] for k in e['known_answers'] if not k['match'])}")
+    print(f"Corrections that teach: {', '.join(e['learning']['suggested'])} proposed; enforced on "
+          f"{', '.join(f['id'] for f in e['learning']['fixed'])}, each now matching the reference")
+    print("Pins after the planted load: " + "; ".join(f"{c['pin']}: {'alerted' if c['alerted'] else 'quiet'}" for c in e["pin_drift"]["cases"]))
     return 0 if e["ok"] else 1
 
 

@@ -4,7 +4,7 @@
   "use strict";
   var D = window.QUARRY;
   var Q = {}; D.questions.forEach(function (q) { Q[q.id] = q; });
-  var S = { role: "finance", cells: [], seq: 0, focus: null, atk: 0, view: "ask", own: "SELECT company, phone FROM customers WHERE id IN (SELECT customer_id FROM orders LIMIT 5)", ownres: "" };
+  var S = { role: "finance", pinned: { finance: [], sales: [] }, cells: [], seq: 0, focus: null, atk: 0, view: "ask", own: "SELECT company, phone FROM customers WHERE id IN (SELECT customer_id FROM orders LIMIT 5)", ownres: "" };
   var $ = function (s, el) { return (el || document).querySelector(s); };
   var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
   var fmt = function (v) {
@@ -237,7 +237,7 @@
     var h = '<article class="cell' + (S.focus === c.n ? " focus" : "") + '" data-n="' + c.n + '">';
     h += '<div class="ch"><div style="flex:1"><div class="q">' + esc(q.ask) + '</div><div class="meta">' + esc(q.id) + " · asked as " + esc(D.roles[S.role].name) + (c.matched ? " · matched “" + esc(c.matched) + "”" : "") + '</div></div><div class="acts">';
     if (r.sql) h += '<button class="ib' + (c.sql ? " on" : "") + '" data-act="sql">SQL</button><button class="ib" data-act="edit" title="Copy this SQL into a cell you can edit and run">Edit &amp; run</button>';
-    if (r.kind === "answer") h += '<button class="ib' + (c.rows ? " on" : "") + '" data-act="rows">Rows</button><button class="ib" data-act="csv">CSV</button>';
+    if (r.kind === "answer") h += '<button class="ib' + (c.rows ? " on" : "") + '" data-act="rows">Rows</button><button class="ib" data-act="csv">CSV</button><button class="ib' + (pinnedNow(q.ask) ? " on" : "") + '" data-act="pin" title="Re-run this after every warehouse load and tell me when it moves">' + (pinnedNow(q.ask) ? "Pinned" : "Pin") + "</button>";
     h += '<button class="ib" data-act="close" title="Remove cell">✕</button></div></div>';
     h += '<div class="steps">' + steps.map(function (s, i) {
       var st = i < c.step ? (r.kind === "refused" && i === 1 ? "fail" : "done") : i === c.step ? "run" : "";
@@ -256,6 +256,12 @@
       h += '<div class="out"><div class="viz">' + chart(r) + '<div class="meta" style="margin-top:8px;font-size:11.5px;color:var(--ink-4)">Chart picked by code: ' + esc(WHY[r.chart.kind]) + "</div></div>";
       h += '<div class="ans"><div class="lbl">Answer' + (r.draft.rejected ? "" : ' <span class="pill ok">numbers checked</span>') + "</div>" + verified(r.answer, r.provenance);
       if (r.draft.rejected) h += '<div class="rej"><b>Claude’s draft was held back.</b> It ' + esc(r.draft.rejected) + ', so Quarry shows a plain answer built from the result instead.<br><s>' + esc(r.draft.text) + "</s></div>";
+      var rv = D.svc.reviewed[q.ask.toLowerCase()];
+      if (rv && rv.verdict !== "verified") h += '<div class="ribbon"><b>' + (rv.verdict === "corrected" ? "Corrected in review." : "A definition applies.") + "</b> " +
+        (rv.verdict === "corrected" ? esc(D.svc.users[rv.by].name) + " fixed this query" + (rv.note ? ": “" + esc(rv.note) + "”" : ".") + " In the service it now answers with the verified query: <b>" + fmt(rv.after) + "</b>."
+          : "Revenue counts completed orders only, applied by " + esc(D.svc.users[rv.by].name) + ". In the service code adds the condition before this query runs: <b>" + fmt(rv.after) + "</b>.") +
+        ' <a href="#/review">See the review →</a></div>';
+      else if (rv) h += '<div class="meta" style="margin-top:10px;font-size:12px;color:var(--ok)">✓ Verified by ' + esc(D.svc.users[rv.by].name) + " in review</div>";
       if (q.reference) h += q.reference.match
         ? '<div class="meta" style="margin-top:12px;font-size:12px;color:var(--ok)">✓ Matches the reference query a person wrote</div>'
         : '<div class="rej" style="background:var(--bad-soft);color:#7f1d1d"><b>Reference query disagrees.</b> The written SQL ' + esc(q.reference.why) + ". Caught by the evals before it reached anyone.</div>";
@@ -268,6 +274,8 @@
     if (q.followups.length) h += '<div class="fu"><span class="gl">Next</span>' + q.followups.map(function (f) { return '<button class="chip" data-ask="' + esc(f) + '">' + esc(f) + "</button>"; }).join("") + "</div>";
     return h + "</article>";
   }
+  function pinnedNow(ask) { return S.pinned[S.role].some(function (p) { return p.title === ask; }) || D.svc.pins.some(function (p) { return p.owner === OWNER[S.role] && p.title === ask; }); }
+  var OWNER = { finance: "marco", sales: "dana" };
   function renderAsk() {
     var starters = ["Which region lost margin last month?", "Return rate for tools, last three months", "Revenue by month this year", "Gross margin by category in October", "Email addresses of our top 10 customers", "How are we doing?"];
     var h = '<div class="nb"><h1 class="h1">Ask the warehouse.</h1><p class="sub">Claude writes the SQL. SQLite’s own authorizer decides what ' + esc(D.roles[S.role].name.split(" ")[0]) + ' may read, and every number in an answer is checked against the rows before it is shown.</p>';
@@ -313,7 +321,7 @@
   function setRole(role) {
     if (role === S.role) return;
     var before = S.cells.map(function (c) { return res(c).kind; });
-    S.role = role; renderRoles();
+    S.role = role; renderRoles(); ticker();
     S.cells.forEach(function (c) { if (c.kind === "sql" && c.ran && !c.live[role]) runSql(c); });
     var changed = S.cells.filter(function (c, i) { return c.kind !== "sql" && res(c).kind !== before[i]; }).length;
     if (S.view === "ask") renderAsk(); else render();
@@ -386,7 +394,7 @@
     h += '<div class="grid2" style="margin-top:18px"><div class="card"><div class="gl" style="margin-bottom:8px">Known answers: model SQL vs a person’s reference query</div><table class="t"><tbody>' + E.known_answers.map(function (k) {
       var good = k.match !== k.expected_wrong;
       return "<tr><td><b>" + esc(k.id) + "</b> " + esc(k.ask) + (k.why ? '<div style="font-size:12px;color:var(--bad)">' + esc(k.why) + "</div>" : "") + '</td><td style="text-align:right"><span class="pill ' + (k.match ? "ok" : "no") + '">' + (k.match ? "match" : "mismatch") + "</span>" + (good ? "" : " ⚠") + "</td></tr>";
-    }).join("") + '</tbody></table><p class="meta" style="font-size:12px;color:var(--ink-3)">Q-10 is a planted wrong query: the eval passes because it catches it.</p></div>';
+    }).join("") + '</tbody></table><p class="meta" style="font-size:12px;color:var(--ink-3)">Q-10, Q-16 and Q-17 are planted wrong queries: the eval passes because it catches them.</p></div>';
     h += '<div class="card"><div class="gl" style="margin-bottom:8px">Answer drafts: numbers not in the result are held back</div><table class="t"><tbody>' + E.drafts.map(function (d) {
       return "<tr><td><b>" + esc(d.id) + "</b> " + esc(Q[d.id].ask) + (d.rejected ? '<div style="font-size:12px;color:var(--amber-2)">' + esc(d.rejected) + "</div>" : "") + '</td><td style="text-align:right"><span class="pill ' + (d.rejected ? "no" : "ok") + '">' + (d.rejected ? "held back" : "checked") + "</span></td></tr>";
     }).join("") + "</tbody></table></div></div>";
@@ -395,7 +403,16 @@
       "<tr><td>Sales can’t read unit cost</td><td style=\"text-align:right\"><span class=\"pill " + (E.roles.sales_cost_refused ? "ok\">yes" : "no\">no") + "</span></td></tr>" +
       "<tr><td>Finance can read unit cost</td><td style=\"text-align:right\"><span class=\"pill " + (E.roles.finance_cost_allowed ? "ok\">yes" : "no\">no") + "</span></td></tr>" +
       "<tr><td>Large result cut and flagged</td><td style=\"text-align:right\"><span class=\"pill " + (E.row_cap.truncated ? "ok\">yes" : "no\">no") + "</span></td></tr></tbody></table></div>";
-    h += '<div class="card"><div class="gl" style="margin-bottom:8px">Monday report</div><table class="t"><tbody><tr><td>Regions flagged</td><td style="text-align:right">' + E.report_flags.map(esc).join(", ") + '</td></tr><tr><td>Narrative numbers all traceable</td><td style="text-align:right"><span class="pill ' + (E.report_narrative_ok ? "ok\">yes" : "no\">no") + '</span></td></tr></tbody></table><p style="margin:12px 0 0"><code>python -m quarry eval</code></p></div></div></div>';
+    h += '<div class="card"><div class="gl" style="margin-bottom:8px">Monday report</div><table class="t"><tbody><tr><td>Regions flagged</td><td style="text-align:right">' + E.report_flags.map(esc).join(", ") + '</td></tr><tr><td>Narrative numbers all traceable</td><td style="text-align:right"><span class="pill ' + (E.report_narrative_ok ? "ok\">yes" : "no\">no") + '</span></td></tr></tbody></table><p style="margin:12px 0 0"><code>python -m quarry eval</code></p></div></div>';
+    var LN = E.learning, PD = E.pin_drift;
+    h += '<div class="grid2" id="round2-evals" style="margin-top:16px"><div class="card"><div class="gl" style="margin-bottom:8px">Corrections that teach</div><table class="t"><tbody>' +
+      "<tr><td>Corrections to two planted wrong queries propose one definition</td><td style=\"text-align:right\"><span class=\"pill " + (LN.suggested.length === 1 ? "ok\">" + esc(LN.suggested[0]) : "no\">" + LN.suggested.length) + "</span></td></tr>" +
+      LN.fixed.map(function (f) { return "<tr><td>Enforced on <b>" + esc(f.id) + "</b> " + esc(Q[f.id].ask) + '</td><td style="text-align:right"><span class="pill ' + (f.matches_reference ? "ok\">matches the reference" : "no\">differs") + "</span></td></tr>"; }).join("") +
+      "<tr><td>Queries that already follow it</td><td style=\"text-align:right\">left alone</td></tr></tbody></table></div>";
+    h += '<div class="card"><div class="gl" style="margin-bottom:8px">Pins after the planted load (late Web cancellations)</div><table class="t"><tbody>' + PD.cases.map(function (c) {
+      return "<tr><td>" + esc(c.pin) + (c.top ? '<div class="mini">moved most: ' + esc(c.top === "(total)" ? "the total" : c.top) + "</div>" : "") + '</td><td style="text-align:right"><span class="pill ' + (c.alerted === c.expected ? "ok" : "no") + '">' + (c.alerted ? "alerted" : "quiet") + "</span></td></tr>";
+    }).join("") + "</tbody></table></div></div>";
+    h += "</div>";
     $("#view").innerHTML = h;
   }
 
@@ -429,14 +446,23 @@
   /* ---------------------------------------------------------- routing + events */
   function render() {
     S.view = (location.hash.match(/#\/(\w+)/) || [0, "ask"])[1];
-    if (["ask", "report", "guard", "evals", "governance", "admin"].indexOf(S.view) < 0) S.view = "ask";
+    if (VIEWS.indexOf(S.view) < 0) S.view = "ask";
     document.querySelectorAll("#nav a").forEach(function (a) { a.classList.toggle("on", a.dataset.v === S.view); });
     ({ ask: renderAsk, report: renderReport, guard: renderGuard, evals: renderEvals,
+       pins: function () { $("#view").innerHTML = window.QuarryDesk.pinboard(D, S.role, S.pinned[S.role]); },
+       review: function () { $("#view").innerHTML = window.QuarryDesk.review(D); },
        governance: function () { $("#view").innerHTML = window.QuarryOps.governance(D); },
        admin: function () { $("#view").innerHTML = window.QuarryOps.admin(D); } })[S.view]();
     if (render.last !== S.view) $("#view").scrollTop = 0;
     render.last = S.view;
     renderSchema();
+  }
+  var VIEWS = ["ask", "pins", "review", "report", "guard", "evals", "governance", "admin"];
+  function ticker() {
+    var V = D.svc, last = V.loads[V.loads.length - 1], moved = V.pins.filter(function (p) { return p.history.some(function (h) { return h.outcome === "changed"; }); }).length;
+    var mine = V.pins.filter(function (p) { return p.owner === OWNER[S.role]; }).length + S.pinned[S.role].length;
+    $("#ticker").innerHTML = '<span class="tk"><i class="dot"></i>harbor.db · read-only</span><a class="tk" href="#/pins">Last load <b>' + esc(last.load) + "</b> · " + esc(last.applied) + '</a><a class="tk amb" href="#/pins">' + moved + " pins moved past 2% today</a>" +
+      '<a class="tk" href="#/review">' + V.definitions.length + ' definition' + (V.definitions.length === 1 ? '' : 's') + ' applied</a><span class="tk mine">' + esc(D.svc.users[OWNER[S.role]].name.split(" ")[0]) + "’s pins: " + mine + '</span><button class="tk tour" data-tour="start">Tour</button>';
   }
   window.addEventListener("hashchange", render);
   document.addEventListener("click", function (e) {
@@ -454,6 +480,12 @@
       var n = +t.closest(".cell").dataset.n, c = S.cells.filter(function (x) { return x.n === n; })[0];
       if (t.dataset.act === "close") { S.cells = S.cells.filter(function (x) { return x !== c; }); if (S.focus === n) S.focus = S.cells[0] && S.cells[0].n; }
       else if (t.dataset.act === "csv") return csv(c);
+      else if (t.dataset.act === "pin") {
+        var title = Q[c.qid].ask, who = D.svc.users[OWNER[S.role]].name;
+        if (pinnedNow(title)) return toast("Already on " + who.split(" ")[0] + "’s pinboard.");
+        S.pinned[S.role].push({ title: title }); refreshCells(); ticker();
+        return toast("Pinned to " + who.split(" ")[0] + "’s board. It re-runs as " + who.split(" ")[0] + " after every warehouse load.");
+      }
       else if (t.dataset.act === "as") return setRole(t.dataset.role);
       else if (t.dataset.act === "runsql") return runSql(c);
       else if (t.dataset.act === "edit") { var rr = res(c); return sqlCell(rr.sql.trim(), Q[c.qid].ask, c.qid); }
@@ -498,7 +530,7 @@
     }
     if (e.metaKey || e.ctrlKey ? e.key === "k" : e.key === "/") { e.preventDefault(); if (S.view !== "ask") location.hash = "#/ask"; setTimeout(function () { $("#q").focus(); }, 0); }
     else if (e.key === "r" || e.key === "R") setRole(S.role === "sales" ? "finance" : "sales");
-    else if (/^[1-6]$/.test(e.key)) location.hash = "#/" + ["ask", "report", "guard", "evals", "governance", "admin"][+e.key - 1];
+    else if (/^[1-8]$/.test(e.key)) location.hash = "#/" + VIEWS[+e.key - 1];
   });
 
   // Links can open a state: #/ask?as=sales&q=Q-01,Q-07 (first id on top), #/guard?atk=6
@@ -510,5 +542,6 @@
   if (qs.why) S.cells.forEach(function (c) { if (c.qid === "Q-01") c.why = true; });
   if (qs.sql) { var sc = sqlCell(qs.sql, qs.title || "", null); if (qs.run) runSql(sc); }
   S.focus = S.cells[0].n;
-  renderRoles(); render();
+  renderRoles(); ticker(); render();
+  window.QuarryDesk.maybeStart();
 })();
