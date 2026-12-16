@@ -1,4 +1,4 @@
-"""python -m quarry demo | eval | ask "<question>" --as sales|finance | site"""
+"""python -m quarry demo | eval | ask "<question>" --as sales|finance | site | worker [--once]"""
 import json
 import sys
 
@@ -42,6 +42,26 @@ def demo():
     return 0 if e["ok"] else 1
 
 
+def worker(once=False):
+    """Runs due jobs and the schedule (nightly scan, Monday report) against QUARRY_DB; --once for one tick."""
+    import os
+    import time
+
+    from .platform import logs
+    from .platform.store import Store
+    from .service import Service
+
+    logs.setup()
+    svc = Service(Store(os.environ.get("QUARRY_DB", "var/quarry.db")))
+    while True:
+        svc.schedule()
+        done = svc.jobs.run_due()
+        if once:
+            print(json.dumps({"ran": len(done), "jobs": svc.jobs.counts()}))
+            return 0
+        time.sleep(float(os.environ.get("WORKER_TICK", "5")))
+
+
 def main(argv):
     cmd = argv[0] if argv else "demo"
     if cmd == "demo":
@@ -54,6 +74,8 @@ def main(argv):
         role = argv[argv.index("--as") + 1] if "--as" in argv else "sales"
         show(agent.ask(argv[1], role))
         return 0
+    if cmd == "worker":
+        return worker("--once" in argv)
     if cmd == "site":
         from . import sitebuild
         print("wrote", sitebuild.build())

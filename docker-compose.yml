@@ -2,5 +2,16 @@ services:
   quarry:
     build: .
     ports: ["8005:8000"]
-    env_file: [.env]
+    env_file:
+      - path: .env.example
+      - path: .env
+        required: false
+    volumes: ["./var:/app/var"]
+  worker:
+    build: .
+    command: ["python", "-m", "quarry", "worker"]
+    env_file:
+      - path: .env.example
+      - path: .env
+        required: false
     volumes: ["./var:/app/var"]

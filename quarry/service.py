@@ -11,15 +11,31 @@ background jobs, with roles and a hash-chained audit log.
 - The schema sync lists the warehouse's columns. A column nobody has classified yet is quarantined:
   denied to every role and left out of the schema Claude sees, until an admin marks it allowed,
   finance-only or personal data.
+- Corrections teach: an analyst verifies or corrects an answer; the corrected SQL runs through the guard and
+  answers that question for everyone from then on. A condition corrections keep adding to the same metric is
+  proposed as a definition, with a what-if, and applied by the analyst lead (quarry/learn.py).
+- Pins: anyone may pin an answer. Each warehouse load (a signed webhook from dbt, Fivetran or the ERP,
+  handled once per load id) re-runs every pin as its owner; a move past the threshold is explained row by
+  row and the owner is told once per load, and a pin its owner may no longer read is paused (quarry/pins.py).
+- API keys, rate limits, settings with ranges, paged question log, CSV exports, signed outgoing webhooks.
 """
 from __future__ import annotations
 
 import copy
+import csv
 import hashlib
+import hmac
+import io
+import json
 import logging
+import os
 import re
+import tempfile
+import time
+from pathlib import Path
 
-from . import agent, guard, insights, report
+from . import agent, guard, insights, learn, pins, report, warehouse
+from .platform.access import ApiKeys, RateLimit, WebhookLog, event_id, sign
 from .platform.adapters import Mock
 from .platform.audit import Audit
 from .platform.auth import Forbidden, Roles
@@ -38,33 +54,88 @@ PERMISSIONS = {
     "schema.sync": ["Analyst", "Admin"], "schema.classify": ["Admin"],
     "errors.manage": ["Admin"], "settings.edit": ["Admin"],
     "read": ["Finance", "Sales", "Analyst", "Admin"],
+    "pin": ["Finance", "Sales", "Analyst"], "answers.review": ["Analyst"], "definitions.apply": ["Analyst"],
+    "keys.manage": ["Admin"], "webhooks.manage": ["Admin"], "export": ["Finance", "Analyst", "Admin"],
 }
 DEFAULT_SETTINGS = {"signals_channel": "#revenue-signals", "report_day": "Monday 07:00", "max_rows": guard.POLICY["max_rows"],
-                    "report_recipients": [["marco", "email"], ["dana", "email"], ["ravi", "slack"], ["jo.reyes", "email"]]}
+                    "report_recipients": [["marco", "email"], ["dana", "email"], ["ravi", "slack"], ["jo.reyes", "email"]],
+                    "pin_change_pct": 2.0, "rate_per_minute": 60, "webhook_tolerance_seconds": 300, "load_secret": os.environ.get("QUARRY_LOAD_SECRET") or "demo-load-secret-0001"}
+RANGES = {"max_rows": (10, 5000), "pin_change_pct": (0.1, 50.0), "rate_per_minute": (5, 6000), "webhook_tolerance_seconds": (30, 3600)}
+SECRETS = {"load_secret"}
+WEBHOOK_EVENTS = ("pin.changed", "pin.paused", "column.quarantined", "definition.applied", "signal.found")
 CLASSES = {"allowed": "Readable by every role", "finance": "Finance roles only", "pii": "Personal data: refused for everyone"}
 ENV = {"Warehouse (Snowflake)": ["SNOWFLAKE_ACCOUNT", "SNOWFLAKE_USER", "SNOWFLAKE_ROLE"], "Claude": ["ANTHROPIC_API_KEY"],
-       "Slack": ["SLACK_BOT_TOKEN"], "Email": ["SMTP_URL", "REPORT_FROM"]}
+       "Slack": ["SLACK_BOT_TOKEN"], "Email": ["SMTP_URL", "REPORT_FROM"], "Outgoing webhooks": []}
 # What the warehouse's information_schema lists today: two columns the policy has never seen.
 NEW_COLUMNS = [("customers", "tax_id", "TEXT"), ("orders", "coupon_code", "TEXT")]
 SENT = re.compile(r"(?<=\.)\s+(?=[A-Z])")
+
+
+def qkey(question):
+    return " ".join(question.strip().lower().split())
 
 
 def key(*parts):
     return hashlib.sha256("|".join(str(p) for p in parts).encode()).hexdigest()[:16]
 
 
+class Outbound(Mock):
+    """Outgoing webhooks to the team's own URLs. Mock: records each delivery; a URL can be told to fail."""
+
+    def __init__(self, name):
+        super().__init__(name)
+        self.failing, self.log = {}, []
+
+    def call(self, op, **kw):
+        url, h = kw.get("url", ""), kw.get("headers", {})
+        entry = {"url": url, "event": h.get("X-Quarry-Event"), "at": h.get("X-Quarry-Timestamp"), "ok": True}
+        self.log.append(entry)
+        if self.failing.get(url):
+            self.failing[url] -= 1
+            super().call(op, **kw)
+            entry.update(ok=False, error=f"{url} answered 503")
+            raise ConnectionError(f"{url} answered 503")
+        return super().call(op, **kw)
+
+
+class WarehouseMock(Mock):
+    """The warehouse. `columns` is information_schema; `load` applies an upstream load to a copy of the
+    synthetic warehouse and returns its path (a real warehouse just reports the load as done)."""
+
+    def __init__(self, name, known, workdir):
+        super().__init__(name, {"columns": lambda **k: known + [list(c) for c in NEW_COLUMNS]})
+        self.workdir = workdir
+
+    def call(self, op, **kw):
+        if op == "load":
+            super().call(op, **kw)
+            return str(warehouse.apply_load(kw["src"], os.path.join(self.workdir, f"warehouse-{kw['load']}.db"), kw["load"]))
+        return super().call(op, **kw)
+
+
 class Service:
-    def __init__(self, store=None):
+    def __init__(self, store=None, token=None, allow_user_header=True):
         self.s = store or Store()
         self.audit = Audit(self.s)
         self.jobs = Jobs(self.s, self.audit, base_delay=60)
         self.roles = Roles(USERS, PERMISSIONS)
         known = self._columns()
-        self.adapters = {"Warehouse (Snowflake)": Mock("Warehouse (Snowflake)", {"columns": lambda **k: known + [list(c) for c in NEW_COLUMNS]}),
-                         "Claude": Mock("Claude (recorded SQL and answers)"), "Slack": Mock("Slack"), "Email": Mock("Email")}
+        workdir = os.path.dirname(os.path.abspath(self.s.path)) if self.s.path != ":memory:" else tempfile.mkdtemp(prefix="quarry-")
+        self.adapters = {"Warehouse (Snowflake)": WarehouseMock("Warehouse (Snowflake)", known, workdir),
+                         "Claude": Mock("Claude (recorded SQL and answers)"), "Slack": Mock("Slack"), "Email": Mock("Email"),
+                         "Outgoing webhooks": Outbound("Outgoing webhooks")}
         for k, v in DEFAULT_SETTINGS.items():
             if self.s.setting(k) is None:
                 self.s.set_setting(k, v)
+        self.keys = ApiKeys(self.s, self.roles, token=token)
+        self.hooks = WebhookLog(self.s)
+        self.limits = RateLimit(self.s.clock, per_minute=self.s.setting("rate_per_minute"))
+        self.allow_user_header = allow_user_header
+        self.jobs.handler("load.apply")(lambda p, j: self._apply_load(p))
+        self.jobs.handler("pins.refresh")(lambda p, j: self._refresh_all(p))
+        self.jobs.handler("pin.refresh")(lambda p, j: self._refresh(p))
+        self.jobs.handler("pin.notify")(lambda p, j: self._notify(p))
+        self.jobs.handler("webhook.deliver")(lambda p, j: self._deliver_webhook(p))
         self.jobs.handler("question.answer")(lambda p, j: self._answer(p, j["created_at"]))
         self.jobs.handler("signals.scan")(lambda p, j: self._scan())
         self.jobs.handler("alert.send")(lambda p, j: self._send_alert(p))
@@ -114,17 +185,40 @@ class Service:
 
     def _answer(self, p, asked_at=None):
         user, q = p["user"], p["question"]
-        self.adapters["Claude"].call("draft_sql", question=q, role=USERS[user]["data"])
-        r = agent.ask(q, USERS[user]["data"], policy=self.policy())
+        role = USERS[user]["data"]
+        self.adapters["Claude"].call("draft_sql", question=q, role=role)
+        ver = self.s.get("verified", qkey(q))
+        r = agent.ask(q, role, policy=self.policy(), db=self.warehouse(), sql=ver["sql"] if ver else None, rewrite=self._definitions_rewrite)
         res = r.get("result") or {}
-        rec = {"user": user, "at": asked_at or self.s.clock(), "question": q, "kind": r["kind"], "answer": r.get("answer") or r.get("message"),
+        rec = {"key": p["key"], "user": user, "at": asked_at or self.s.clock(), "question": q, "kind": r["kind"], "answer": r.get("answer") or r.get("message"),
                "sql": r.get("sql"), "touched": res.get("touched", []), "rows": len(res.get("rows", [])),
+               "columns": res.get("columns", []), "result": res.get("rows", [])[:50], "role": role,
+               "verified_by": ver["by"] if ver else None, "definition": r.get("definition"),
                "held": (r.get("draft") or {}).get("rejected"), "why": (res.get("denied") or [None])[0] if r["kind"] == "refused" else None}
         self.s.put("answers", p["key"], rec, status=r["kind"])
         self.audit.record(user, "question." + r["kind"], p["key"], {"question": q, "why": rec["why"], "held": rec["held"],
+                                                                   "verified": bool(ver), "definition": rec["definition"],
                                                                    "touched": rec["touched"][:8]}, USERS[user]["role"])
         log.info("question answered", extra={"ctx": {"user": user, "kind": r["kind"], "rows": rec["rows"]}})
         return {"kind": r["kind"]}
+
+    def _definitions_rewrite(self, sql):
+        """Applied definitions, enforced on the query before it runs. Returns (sql, note or None)."""
+        notes = []
+        for d in self.s.list("definitions", "applied"):
+            fixed = learn.enforce(sql, d)
+            if fixed:
+                sql = fixed
+                notes.append(f"{d['text']} (definition applied by {USERS[d['applied_by']]['name']}); the query was changed to follow it")
+        return sql, "; ".join(notes) or None
+
+    def answers(self, who, q=None, kind=None, user=None, limit=25, offset=0):
+        """The question log, newest first: search the question text, filter by outcome and asker."""
+        self._require(who, "read")
+        limit = max(1, min(int(limit), 200))
+        ql = (q or "").strip().lower()
+        where = lambda a: (not ql or ql in a["question"].lower()) and (not user or a["user"] == user)  # noqa: E731
+        return self.s.page("answers", status=kind, where=where, limit=limit, offset=max(0, int(offset)))
 
     # ---------------------------------------------------------------- signals
     def subscribe(self, user, channel, target):
@@ -211,6 +305,7 @@ class Service:
             if t in guard.POLICY["tables"] and (t, c) not in known and not self.s.get("columns", f"{t}.{c}"):
                 self.s.put("columns", f"{t}.{c}", {"table": t, "column": c, "type": typ}, status="quarantined")
                 self.audit.record("system", "schema.quarantined", f"column:{t}.{c}", {"type": typ})
+                self.emit("column.quarantined", {"column": f"{t}.{c}", "type": typ}, f"{t}.{c}")
                 new.append(f"{t}.{c}")
         log.info("schema synced", extra={"ctx": {"new": new}})
         return {"quarantined": new}
@@ -225,6 +320,293 @@ class Service:
         self.s.put("columns", column, {k: rec[k] for k in ("table", "column", "type")}, status=cls)
         self.audit.record(user, "schema.classified", f"column:{column}", {"class": cls}, USERS[user]["role"])
 
+    # ---------------------------------------------------------------- warehouse loads
+    def warehouse(self):
+        """The warehouse as of the latest applied load (the base file before any)."""
+        done = [x for x in self.s.list("loads", "applied") if x.get("path")]
+        return Path(done[-1]["path"]) if done else guard.ensure_db()
+
+    def load_webhook(self, headers, body: bytes):
+        """Signed 'load finished' event from dbt, Fivetran or the ERP: HMAC over '<timestamp>.<body>', within the
+        age window, once per load id. Starts the load job: schema sync and a refresh of every pin follow."""
+        h = {k.lower(): v for k, v in headers.items()}
+        try:
+            age = abs(self.s.clock() - int(h.get("x-quarry-timestamp", "0")))
+        except ValueError:
+            age = float("inf")
+        if age > int(self.s.setting("webhook_tolerance_seconds")):
+            self.hooks.log("warehouse", None, "rejected", "timestamp outside the window")
+            self.audit.record("warehouse", "webhook.rejected", "source:warehouse", {"why": "stale timestamp"}, "Service")
+            raise PermissionError("stale timestamp")
+        want = sign(self.s.setting("load_secret"), h.get("x-quarry-timestamp", ""), body)
+        if not hmac.compare_digest(want, h.get("x-quarry-signature", "")):
+            self.hooks.log("warehouse", None, "rejected", "bad signature")
+            self.audit.record("warehouse", "webhook.rejected", "source:warehouse", {"why": "bad signature"}, "Service")
+            raise PermissionError("bad signature")
+        evt = json.loads(body)
+        if not self.hooks.once("warehouse", h.get("x-load-id") or event_id("warehouse", headers, body)):
+            self.audit.record("warehouse", "webhook.duplicate", f"load:{evt.get('load')}", {"handled": "once"}, "Service")
+            return {"duplicate": True}
+        load = evt.get("load")
+        if load not in warehouse.LOADS:
+            raise ValueError(f"unknown load {load}")
+        self.s.put("loads", load, {"load": load, "what": warehouse.LOADS[load], "tables": evt.get("tables", []), "received": self.s.clock()}, status="received")
+        self.audit.record("warehouse", "load.received", f"load:{load}", {"tables": evt.get("tables", [])}, "Service")
+        return self.jobs.enqueue("load.apply", {"load": load}, key=f"load:{load}")
+
+    def _apply_load(self, p):
+        load = p["load"]
+        path = self.adapters["Warehouse (Snowflake)"].call("load", load=load, src=self.warehouse())
+        rec = self.s.get("loads", load)
+        self.s.put("loads", load, dict({k: v for k, v in rec.items() if not k.startswith("_")}, path=path, applied=self.s.clock()), status="applied")
+        self.jobs.enqueue("schema.sync", {}, key=f"sync:load:{load}")
+        self.jobs.enqueue("pins.refresh", {"load": load}, key=f"pins:{load}", delay=1)
+        return {"load": load}
+
+    # ---------------------------------------------------------------- pins
+    def pin(self, who, answer_key=None, sql=None, title=None):
+        """Pin an answer from the question log (its SQL, as asked) or your own SQL. It runs as you, through the guard."""
+        self._require(who, "pin")
+        if answer_key:
+            a = self.s.get("answers", answer_key)
+            if not a or a["user"] != who:
+                raise KeyError(answer_key)
+            if a["_status"] != "answer":
+                raise ValueError("only answered questions can be pinned")
+            ver = self.s.get("verified", qkey(a["question"]))
+            sql, title = (ver["sql"] if ver else a["sql"]), title or a["question"]
+        if not sql or not title:
+            raise ValueError("a pin needs SQL and a title")
+        res = guard.run(sql, USERS[who]["data"], db=self.warehouse(), policy=self.policy())
+        if not res["ok"]:
+            raise ValueError(f"the query {res['denied'][0] if res['denied'] else res['error']}")
+        pid = "P-" + key(who, title, sql)[:6]
+        if self.s.get("pins", pid):
+            return self.s.get("pins", pid)
+        self.s.put("pins", pid, {"id": pid, "owner": who, "title": title, "sql": sql, "from": answer_key, "columns": res["columns"],
+                                 "rows": res["rows"][:200], "load": None, "at": self.s.clock(), "history": []}, status="active")
+        self.audit.record(who, "pin.created", f"pin:{pid}", {"title": title}, USERS[who]["role"])
+        return self.s.get("pins", pid)
+
+    def unpin(self, who, pid):
+        p = self.s.get("pins", pid)
+        if not p or p["owner"] != who:
+            raise KeyError(pid)
+        self.s.put("pins", pid, {k: v for k, v in p.items() if not k.startswith("_")}, status="removed")
+        self.audit.record(who, "pin.removed", f"pin:{pid}", None, USERS[who]["role"])
+
+    def pins_of(self, who):
+        self._require(who, "read")
+        return [x for x in self.s.list("pins", limit=1000) if x["owner"] == who and x["_status"] != "removed"]
+
+    def _refresh_all(self, p):
+        n = 0
+        for pin in self.s.list("pins", limit=10000):
+            if pin["_status"] in ("active", "changed"):
+                self.jobs.enqueue("pin.refresh", {"pin": pin["id"], "load": p["load"]}, key=f"pin:{pin['id']}:{p['load']}")
+                n += 1
+        return {"pins": n}
+
+    def _refresh(self, p):
+        pin = self.s.get("pins", p["pin"])
+        if pin is None or pin["_status"] == "removed":
+            raise Permanent("pin removed")
+        base = {k: v for k, v in pin.items() if not k.startswith("_")}
+        res = guard.run(pin["sql"], USERS[pin["owner"]]["data"], db=self.warehouse(), policy=self.policy())
+        if not res["ok"]:
+            why = res["denied"][0] if res["denied"] else res["error"]
+            base["history"] = base["history"] + [{"load": p["load"], "at": self.s.clock(), "outcome": "paused", "why": why}]
+            self.s.put("pins", pin["id"], dict(base, load=p["load"], paused_why=why), status="paused")
+            self.audit.record("system", "pin.paused", f"pin:{pin['id']}", {"owner": pin["owner"], "why": why, "load": p["load"]})
+            text = f"Your pin “{pin['title']}” is paused after load {p['load']}: the query {why}. Nothing from it was sent."
+            self.jobs.enqueue("pin.notify", {"pin": pin["id"], "owner": pin["owner"], "text": text, "event": "pin.paused", "load": p["load"]},
+                              key=f"notify:{pin['id']}:{p['load']}")
+            self.emit("pin.paused", {"pin": pin["id"], "owner": pin["owner"], "why": why, "load": p["load"]}, f"{pin['id']}:{p['load']}")
+            return {"paused": why}
+        changes = pins.diff({"columns": pin["columns"], "rows": pin["rows"]}, res)
+        big = pins.material(changes, float(self.s.setting("pin_change_pct")))
+        entry = {"load": p["load"], "at": self.s.clock(), "outcome": "changed" if big else ("moved" if changes else "same"),
+                 "changes": changes[:12], "material": len(big)}
+        self.s.put("pins", pin["id"], dict(base, columns=res["columns"], rows=res["rows"][:200], load=p["load"],
+                                           history=base["history"] + [entry]), status="changed" if big else "active")
+        if big:
+            text = pins.explain(pin["title"], big, p["load"])
+            self.audit.record("system", "pin.changed", f"pin:{pin['id']}", {"owner": pin["owner"], "load": p["load"], "changes": len(big)})
+            self.jobs.enqueue("pin.notify", {"pin": pin["id"], "owner": pin["owner"], "text": text, "event": "pin.changed", "load": p["load"]},
+                              key=f"notify:{pin['id']}:{p['load']}")
+            self.emit("pin.changed", {"pin": pin["id"], "owner": pin["owner"], "load": p["load"], "changes": big[:5]}, f"{pin['id']}:{p['load']}")
+        return {"changes": len(changes), "material": len(big)}
+
+    def _notify(self, p):
+        self.adapters["Slack"].call("chat.postMessage", channel=f"@{p['owner']}", text=p["text"])
+        self.s.put("deliveries", f"pin:{p['pin']}:{p['load']}", {"what": "Pin " + ("paused" if p["event"] == "pin.paused" else "changed"),
+                                                                "to": f"@{p['owner']}", "user": p["owner"], "channel": "slack", "text": p["text"]}, status="sent")
+        return {"to": p["owner"]}
+
+    # ---------------------------------------------------------------- corrections and definitions
+    def review(self, who, answer_key, verdict, sql=None, note=None):
+        """An analyst verifies an answer or corrects its SQL. The correction must pass the guard as the analyst;
+        its result replaces the answer's for everyone who asks the same question from then on."""
+        self._require(who, "answers.review")
+        a = self.s.get("answers", answer_key)
+        if not a:
+            raise KeyError(answer_key)
+        if a["_status"] != "answer":
+            raise ValueError("only answered questions can be reviewed")
+        if verdict not in ("verified", "corrected"):
+            raise ValueError("verdict is verified or corrected")
+        new_sql = a["sql"] if verdict == "verified" else (sql or "").strip()
+        if verdict == "corrected" and (not new_sql or new_sql == a["sql"]):
+            raise ValueError("a correction needs different SQL")
+        res = guard.run(new_sql, USERS[who]["data"], db=self.warehouse(), policy=self.policy())
+        if not res["ok"]:
+            raise ValueError(f"the corrected query {res['denied'][0] if res['denied'] else res['error']}")
+        before = guard.run(a["sql"], USERS[who]["data"], db=self.warehouse(), policy=self.policy())
+        b, n = learn.first_number(before), learn.first_number(res)
+        corr = {"answer": answer_key, "question": a["question"], "by": who, "verdict": verdict, "note": note, "old_sql": a["sql"], "sql": new_sql,
+                "metrics": learn.metrics(new_sql), "added": [list(x) for x in learn.added(a["sql"], new_sql)],
+                "before": b, "after": n, "change_pct": round(100.0 * (n - b) / b, 1) if verdict == "corrected" and b and n is not None else None,
+                "at": self.s.clock()}
+        self.s.put("corrections", answer_key, corr, status=verdict)
+        self.s.put("verified", qkey(a["question"]), {"question": a["question"], "sql": new_sql, "by": who, "verdict": verdict, "at": self.s.clock()},
+                   status=verdict)
+        self.s.put("answers", answer_key, dict({k: v for k, v in a.items() if not k.startswith("_")}, reviewed={"by": who, "verdict": verdict, "note": note}),
+                   status="answer")
+        self.audit.record(who, "answer." + verdict, answer_key, {"question": a["question"], "added": corr["added"], "note": note}, USERS[who]["role"])
+        return corr
+
+    def suggestions(self, who):
+        self._require(who, "read")
+        applied = [d["id"] for d in self.s.list("definitions", "applied")]
+        dismissed = [d["id"] for d in self.s.list("definitions", "dismissed")]
+        return learn.suggestions(self.s.list("corrections", "corrected", limit=10000), applied, dismissed)
+
+    def _queries(self):
+        """Every query the what-if should consider: the question log (latest per question) and pinned queries."""
+        latest = {}
+        for a in self.s.list("answers", "answer", limit=100000):
+            latest[qkey(a["question"])] = {"key": a["key"], "question": a["question"], "sql": a["sql"], "role": "finance"}
+        for v in self.s.list("verified", limit=100000):
+            latest[qkey(v["question"])] = dict(latest.get(qkey(v["question"]), {"key": None, "role": "finance"}), question=v["question"], sql=v["sql"])
+        out = list(latest.values())
+        out += [{"key": p["id"], "question": "Pin: " + p["title"], "sql": p["sql"], "role": "finance"}
+                for p in self.s.list("pins", limit=10000) if p["_status"] != "removed"]
+        return out
+
+    def what_if(self, who, sid):
+        self._require(who, "read")
+        d = next((x for x in self.suggestions(who) if x["id"] == sid), None) or self.s.get("definitions", sid)
+        if not d:
+            raise KeyError(sid)
+        run = lambda sql, role: guard.run(sql, USERS[who]["data"], db=self.warehouse(), policy=self.policy())  # noqa: E731
+        return {"definition": {k: d[k] for k in ("id", "metric", "column", "value", "text")}, "affected": learn.what_if(d, self._queries(), run)}
+
+    def decide_definition(self, who, sid, what):
+        need = "definitions.apply"
+        self._require(who, need)
+        d = next((x for x in self.suggestions(who) if x["id"] == sid), None)
+        if not d:
+            raise KeyError(sid)
+        if what not in ("apply", "dismiss"):
+            raise ValueError("apply or dismiss")
+        status = "applied" if what == "apply" else "dismissed"
+        wi = self.what_if(who, sid)["affected"] if what == "apply" else []
+        self.s.put("definitions", sid, dict(d, applied_by=who, at=self.s.clock(), affected=len(wi)), status=status)
+        self.audit.record(who, "definition." + status, f"definition:{sid}", {"text": d["text"], "affected": len(wi)}, USERS[who]["role"])
+        if status == "applied":
+            self.emit("definition.applied", {"id": sid, "text": d["text"], "by": who, "affected": len(wi)}, sid)
+        return self.s.get("definitions", sid)
+
+    # ---------------------------------------------------------------- outgoing webhooks, keys, exports
+    def subscribe_webhook(self, who, url, events):
+        self._require(who, "webhooks.manage")
+        if not isinstance(url, str) or not url.startswith("https://"):
+            raise ValueError("webhook URLs must use https")
+        bad = [e for e in events or [] if e not in WEBHOOK_EVENTS]
+        if bad or not events:
+            raise ValueError(f"unknown events {bad}; choose from {list(WEBHOOK_EVENTS)}")
+        secret = "whsec_" + self.keys.token(18)
+        cur = self.s.x("INSERT INTO webhook_subscriptions (url, events, secret, created_by, created_at) VALUES (?,?,?,?,?)",
+                       (url, json.dumps(sorted(events)), secret, who, self.s.clock()))
+        self.audit.record(who, "webhook.subscribed", f"webhook:{cur.lastrowid}", {"url": url, "events": sorted(events)}, USERS[who]["role"])
+        return {"id": cur.lastrowid, "url": url, "events": sorted(events), "secret": secret}
+
+    def unsubscribe_webhook(self, who, sub_id):
+        self._require(who, "webhooks.manage")
+        if self.s.x("UPDATE webhook_subscriptions SET disabled_at=? WHERE id=? AND disabled_at IS NULL", (self.s.clock(), sub_id)).rowcount != 1:
+            raise KeyError(sub_id)
+        self.audit.record(who, "webhook.unsubscribed", f"webhook:{sub_id}", None, USERS[who]["role"])
+
+    def webhook_subscriptions(self):
+        return [dict(r, events=json.loads(r["events"]), secret=r["secret"][:9] + "…") for r in self.s.x("SELECT * FROM webhook_subscriptions ORDER BY id")]
+
+    def emit(self, event, data, k):
+        for sub in self.s.x("SELECT id, events FROM webhook_subscriptions WHERE disabled_at IS NULL").fetchall():
+            if event in json.loads(sub["events"]):
+                eid = f"{event}:{k}"
+                self.jobs.enqueue("webhook.deliver", {"sub": sub["id"], "event": event, "id": eid, "data": data}, key=f"wh:{sub['id']}:{eid}", max_attempts=5)
+
+    def _deliver_webhook(self, p):
+        sub = self.s.x("SELECT * FROM webhook_subscriptions WHERE id=?", (p["sub"],)).fetchone()
+        if sub is None or sub["disabled_at"]:
+            raise Permanent("subscription removed")
+        body = json.dumps({"id": p["id"], "event": p["event"], "data": p["data"]}, sort_keys=True).encode()
+        t = str(int(self.s.clock()))
+        return self.adapters["Outgoing webhooks"].call("post", url=sub["url"], body=body.decode(), headers={
+            "X-Quarry-Event": p["event"], "X-Quarry-Timestamp": t, "X-Quarry-Signature": sign(sub["secret"], t, body)})
+
+    def create_key(self, who, user, label):
+        self._require(who, "keys.manage")
+        k = self.keys.create(user, label, who)
+        self.audit.record(who, "key.created", f"key:{k['id']}", {"user": user, "label": label}, USERS[who]["role"])
+        return k
+
+    def revoke_key(self, who, key_id):
+        self._require(who, "keys.manage")
+        if not self.keys.revoke(key_id):
+            raise KeyError(key_id)
+        self.audit.record(who, "key.revoked", f"key:{key_id}", None, USERS[who]["role"])
+
+    def export_csv(self, who, what):
+        """CSV of the question log, a pin's current rows, the error queue or the audit trail."""
+        if what.startswith("pin-"):
+            self._require(who, "read")
+            p = self.s.get("pins", what[4:])
+            if not p or p["owner"] != who:
+                raise KeyError(what)
+            head, rows = p["columns"], p["rows"]
+        else:
+            self._require(who, "export")
+            if what == "answers":
+                data = [{"at": time.strftime("%Y-%m-%d %H:%M", time.gmtime(a["at"])), "user": a["user"], "question": a["question"], "outcome": a["_status"],
+                         "why": a.get("why") or "", "held_back": a.get("held") or "", "verified_by": a.get("verified_by") or "",
+                         "definition": a.get("definition") or "", "rows": a.get("rows")} for a in self.s.list("answers", limit=1000000)]
+            elif what == "errors":
+                data = [{"job": j["id"], "kind": j["kind"], "attempts": j["attempts"], "error": j["last_error"] or ""} for j in self.jobs.list("dead", limit=100000)]
+            elif what == "audit":
+                data = [{k: e[k] for k in ("seq", "actor", "role", "action", "target")} for e in self.audit.entries(limit=1000000)]
+            else:
+                raise KeyError(what)
+            head, rows = (list(data[0]) if data else []), [list(d.values()) for d in data]
+        self.audit.record(who, "export", f"export:{what}", {"rows": len(rows)}, USERS[who]["role"])
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        if head:
+            w.writerow(head)
+        w.writerows(rows)
+        return buf.getvalue()
+
+    # ---------------------------------------------------------------- schedule
+    def schedule(self, now=None):
+        """What the worker starts on its own: the signal scan once a night for the latest full month, the Monday
+        report on Mondays from 07:00. Idempotency keys make every tick after the first a no-op."""
+        t = time.gmtime(now if now is not None else self.s.clock())
+        month = time.strftime("%Y-%m", time.gmtime(time.mktime((t.tm_year, t.tm_mon, 1, 0, 0, 0, 0, 0, 0)) - 86400))
+        out = [self.jobs.enqueue("signals.scan", {"month": month}, key=f"scan:{month}")]
+        if t.tm_wday == 0 and t.tm_hour >= 7:
+            out.append(self.jobs.enqueue("report.build", {"week": report.WEEK[0]}, key=f"report:{report.WEEK[0]}"))
+        return out
+
     # ---------------------------------------------------------------- admin
     def error_action(self, user, job_id, what):
         self._require(user, "errors.manage")
@@ -234,9 +616,25 @@ class Service:
         self._require(user, "settings.edit")
         if k not in DEFAULT_SETTINGS:
             raise KeyError(k)
+        if k in RANGES:
+            lo, hi = RANGES[k]
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi:
+                raise ValueError(f"{k} must be a number from {lo} to {hi}")
+        if k == "signals_channel" and not (isinstance(v, str) and v[:1] == "#" and 1 < len(v) <= 80):
+            raise ValueError("signals_channel is a Slack channel (#name)")
+        if k == "report_recipients" and not (isinstance(v, list) and all(isinstance(r, list) and len(r) == 2 and r[1] in ("email", "slack") for r in v)):
+            raise ValueError("report_recipients is a list of [user, email|slack]")
+        if k in SECRETS and not (isinstance(v, str) and len(v) >= 16):
+            raise ValueError(f"{k} needs at least 16 characters")
         old = self.s.setting(k)
         self.s.set_setting(k, v)
-        self.audit.record(user, "setting.changed", f"setting:{k}", {"from": old, "to": v}, USERS[user]["role"])
+        if k == "rate_per_minute":
+            self.limits = RateLimit(self.s.clock, per_minute=v)
+        hide = k in SECRETS
+        self.audit.record(user, "setting.changed", f"setting:{k}", {"from": "(hidden)" if hide else old, "to": "(hidden)" if hide else v}, USERS[user]["role"])
+
+    def settings(self):
+        return {k: ("(set)" if k in SECRETS else self.s.setting(k)) for k in DEFAULT_SETTINGS}
 
     def integrations(self):
         return [dict(a.status(), env=ENV[k]) for k, a in self.adapters.items()]
@@ -245,8 +643,12 @@ class Service:
         return {"answers": self.s.list("answers", limit=1000), "deliveries": self.s.list("deliveries", limit=1000),
                 "columns": self.s.list("columns", limit=1000), "signals": self.s.list("signals", limit=100),
                 "jobs": self.jobs.list(limit=1000), "audit": self.audit.entries(limit=1000), "verify": self.audit.verify(),
-                "settings": {k: self.s.setting(k) for k in DEFAULT_SETTINGS}, "integrations": self.integrations(),
-                "roles": self.roles.matrix(), "users": USERS, "classes": CLASSES}
+                "settings": self.settings(), "integrations": self.integrations(),
+                "roles": self.roles.matrix(), "users": USERS, "classes": CLASSES,
+                "pins": self.s.list("pins", limit=1000), "corrections": self.s.list("corrections", limit=1000),
+                "definitions": self.s.list("definitions", limit=100), "loads": self.s.list("loads", limit=100),
+                "webhooks": self.webhook_subscriptions(), "webhook_deliveries": self.adapters["Outgoing webhooks"].log,
+                "webhook_log": self.hooks.recent(60), "keys": self.keys.list(), "schema_version": self.s.schema_version()}
 
 
 def demo_run(path=":memory:"):
@@ -267,7 +669,7 @@ def demo_run(path=":memory:"):
     def attempt(fn, *a):
         try:
             return fn(*a)
-        except (Forbidden, ValueError, KeyError) as e:
+        except (Forbidden, ValueError, KeyError, PermissionError) as e:
             log.info("refused", extra={"ctx": {"action": fn.__name__, "why": str(e)}})
 
     def drain():
@@ -290,7 +692,8 @@ def demo_run(path=":memory:"):
             ("dana", "Which region lost margin last month?"), ("dana", "Return rate for tools, last three months"),
             ("dana", "Email addresses of our top 10 customers"), ("marco", "Which region lost margin last month?"),
             ("marco", "Which products drove South's margin drop?"), ("marco", "What do we pay the sales reps in the South?"),
-            ("ravi", "How are we doing?"), ("ravi", "Gross margin by category in October"), ("lena", "Total revenue last month")]
+            ("ravi", "How are we doing?"), ("ravi", "Gross margin by category in October"), ("lena", "Total revenue last month"),
+            ("marco", "Total revenue last month"), ("marco", "Revenue by channel last month"), ("dana", "Web revenue in Q3")]
     for user, q in asks:
         attempt(svc.ask, user, q, day)
         tick(30)
@@ -305,4 +708,70 @@ def demo_run(path=":memory:"):
         svc.error_action("lena", j["id"], "drop")
     attempt(svc.update_setting, "dana", "signals_channel", "#sales")
     svc.update_setting("lena", "report_recipients", [["marco", "email"], ["dana", "email"], ["ravi", "slack"]])
+    _round_two(svc, tick, drain, attempt, day)
     return svc
+
+
+REV = "oi.qty*oi.unit_price*(1-oi.discount)"
+CORRECTIONS = {
+    "Total revenue last month": f"SELECT ROUND(SUM({REV}),2) AS revenue FROM orders o JOIN order_items oi ON oi.order_id=o.id "
+                                "WHERE o.status='completed' AND substr(o.order_date,1,7)='2026-10'",
+    "Revenue by channel last month": f"SELECT o.channel, ROUND(SUM({REV}),2) AS revenue FROM orders o JOIN order_items oi ON oi.order_id=o.id "
+                                     "WHERE o.status='completed' AND substr(o.order_date,1,7)='2026-10' GROUP BY o.channel ORDER BY revenue DESC",
+}
+COUPON_SQL = ("SELECT channel, COUNT(*) AS orders_with_coupon FROM orders WHERE coupon_code IS NOT NULL "
+              "AND status='completed' AND substr(order_date,1,7)='2026-10' GROUP BY channel ORDER BY orders_with_coupon DESC")
+HOOK_URL = "https://hooks.harborsupply.example/quarry"
+
+
+def signed(svc, evt, at=None, secret=None, load_id=None):
+    body = json.dumps(evt, sort_keys=True).encode()
+    t = str(int(at if at is not None else svc.s.clock()))
+    return {"X-Quarry-Timestamp": t, "X-Quarry-Signature": sign(secret or svc.s.setting("load_secret"), t, body),
+            "X-Load-Id": load_id or evt["load"]}, body
+
+
+def _round_two(svc, tick, drain, attempt, day):
+    """Round two of the morning: Ravi corrects two revenue answers and Quarry proposes a revenue definition,
+    which he applies after the what-if; people pin answers; the ERP's load of late cancellations arrives as a
+    signed webhook (once, a retry ignored, a forged one refused), the pins re-run and only the ones that moved
+    past the threshold alert their owners; Lena narrows coupon codes to finance, and the next load pauses
+    Dana's coupon pin instead of showing it to her."""
+    svc.subscribe_webhook("lena", HOOK_URL, ["pin.changed", "pin.paused", "definition.applied"])
+    svc.adapters["Outgoing webhooks"].failing[HOOK_URL] = 1
+    svc.create_key("lena", "ravi", "Hex notebook")
+    old = svc.create_key("lena", "dana", "Sheets add-on (old laptop)")
+    svc.revoke_key("lena", old["id"])
+    log_ = {a["question"] + "|" + a["user"]: a["key"] for a in svc.s.list("answers", limit=1000)}
+    attempt(svc.review, "dana", log_["Total revenue last month|marco"], "corrected", CORRECTIONS["Total revenue last month"])
+    for q, sql in CORRECTIONS.items():
+        svc.review("ravi", log_[q + "|marco"], "corrected", sql, note="Cancelled orders aren't revenue.")
+        tick(60)
+    svc.review("ravi", log_["Which region lost margin last month?|marco"], "verified")
+    sug = svc.suggestions("ravi")[0]
+    attempt(svc.decide_definition, "marco", sug["id"], "apply")
+    svc.decide_definition("ravi", sug["id"], "apply")
+    tick(300)
+    for user, q in (("marco", "Web revenue in Q3"), ("dana", "Total revenue last month")):
+        svc.ask(user, q, day)
+        tick(30)
+    drain()
+    log_ = {a["question"] + "|" + a["user"]: a["key"] for a in svc.s.list("answers", limit=1000)}
+    for user, q in (("marco", "Total revenue last month"), ("marco", "Revenue by channel last month"),
+                    ("dana", "Average order value by channel this year"), ("ravi", "Gross margin by category in October")):
+        svc.pin(user, log_[q + "|" + user])
+    tick(600)
+    evt = {"load": "L-1102-0630", "source": "erp", "tables": ["orders", "customers"], "rows_changed": 14}
+    h, body = signed(svc, evt)
+    svc.load_webhook(h, body)
+    svc.load_webhook(h, body)                                   # the sender retries: handled once
+    attempt(svc.load_webhook, *signed(svc, evt, secret="not-the-shared-secret", load_id="L-forged"))
+    drain()
+    drain()
+    svc.pin("dana", sql=COUPON_SQL, title="Coupon orders by channel in October")
+    tick(1800)
+    svc.classify("lena", "orders.coupon_code", "finance")
+    tick(1800)
+    svc.load_webhook(*signed(svc, {"load": "L-1102-1200", "source": "dbt", "tables": ["orders"], "rows_changed": 0}))
+    drain()
+    drain()
