@@ -62,7 +62,7 @@ DEFAULT_SETTINGS = {"signals_channel": "#revenue-signals", "report_day": "Monday
                     "pin_change_pct": 2.0, "rate_per_minute": 60, "webhook_tolerance_seconds": 300, "load_secret": os.environ.get("QUARRY_LOAD_SECRET") or "demo-load-secret-0001"}
 RANGES = {"max_rows": (10, 5000), "pin_change_pct": (0.1, 50.0), "rate_per_minute": (5, 6000), "webhook_tolerance_seconds": (30, 3600)}
 SECRETS = {"load_secret"}
-WEBHOOK_EVENTS = ("pin.changed", "pin.paused", "column.quarantined", "definition.applied", "signal.found")
+WEBHOOK_EVENTS = ("pin.changed", "pin.paused", "column.quarantined", "definition.applied")
 CLASSES = {"allowed": "Readable by every role", "finance": "Finance roles only", "pii": "Personal data: refused for everyone"}
 ENV = {"Warehouse (Snowflake)": ["SNOWFLAKE_ACCOUNT", "SNOWFLAKE_USER", "SNOWFLAKE_ROLE"], "Claude": ["ANTHROPIC_API_KEY"],
        "Slack": ["SLACK_BOT_TOKEN"], "Email": ["SMTP_URL", "REPORT_FROM"], "Outgoing webhooks": []}
