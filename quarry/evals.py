@@ -96,7 +96,7 @@ def pin_drift(threshold=2.0):
     import tempfile
 
     from . import pins, warehouse
-    after = warehouse.apply_load(guard.ensure_db(), tempfile.mkdtemp(prefix="quarry-eval-") + "/w.db", "L-1102-0630")
+    after = warehouse.apply_load(guard.ensure_db(), tempfile.mkdtemp(prefix="quarry-eval-") + "/w.db", "L-0861")
     by = {q["ask"]: q["sql"] for q in QUESTIONS}
     cases = [("Revenue by channel last month", REFERENCE["Q-16"], True), ("Total revenue last month", REFERENCE["Q-10"], True),
              ("Gross margin by category in October", by["Gross margin by category in October"], False),

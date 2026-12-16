@@ -40,7 +40,7 @@ def test_pin_diff_lines_up_rows_and_only_material_changes_alert():
 
 def test_warehouse_load_is_applied_to_a_copy(tmp_path):
     from quarry import guard
-    out = warehouse.apply_load(guard.ensure_db(), tmp_path / "w.db", "L-1102-0630")
+    out = warehouse.apply_load(guard.ensure_db(), tmp_path / "w.db", "L-0861")
     base = guard.run("SELECT COUNT(*) FROM orders WHERE status='cancelled'", "finance")["rows"][0][0]
     after = guard.run("SELECT COUNT(*) FROM orders WHERE status='cancelled'", "finance", db=out)["rows"][0][0]
     assert after == base + 14

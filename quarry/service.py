@@ -498,6 +498,8 @@ class Service:
         d = next((x for x in self.suggestions(who) if x["id"] == sid), None) or self.s.get("definitions", sid)
         if not d:
             raise KeyError(sid)
+        if d.get("_status") == "applied":
+            return {"definition": {k: d[k] for k in ("id", "metric", "column", "value", "text")}, "affected": d["what_if"], "as_of": "applied"}
         run = lambda sql, role: guard.run(sql, USERS[who]["data"], db=self.warehouse(), policy=self.policy())  # noqa: E731
         return {"definition": {k: d[k] for k in ("id", "metric", "column", "value", "text")}, "affected": learn.what_if(d, self._queries(), run)}
 
@@ -511,7 +513,7 @@ class Service:
             raise ValueError("apply or dismiss")
         status = "applied" if what == "apply" else "dismissed"
         wi = self.what_if(who, sid)["affected"] if what == "apply" else []
-        self.s.put("definitions", sid, dict(d, applied_by=who, at=self.s.clock(), affected=len(wi)), status=status)
+        self.s.put("definitions", sid, dict(d, applied_by=who, at=self.s.clock(), affected=len(wi), what_if=wi), status=status)
         self.audit.record(who, "definition." + status, f"definition:{sid}", {"text": d["text"], "affected": len(wi)}, USERS[who]["role"])
         if status == "applied":
             self.emit("definition.applied", {"id": sid, "text": d["text"], "by": who, "affected": len(wi)}, sid)
@@ -662,7 +664,10 @@ def demo_run(path=":memory:"):
     from .platform import logs
     logs.setup()
     clock = [float(calendar.timegm((2026, 11, 2, 6, 0, 0)))]
-    svc = Service(Store(path, clock=lambda: clock[0]))
+    import random
+    import string
+    rnd = random.Random(2611)                       # seeded keys and secrets, so the demo page is the same on every build
+    svc = Service(Store(path, clock=lambda: clock[0]), token=lambda n: "".join(rnd.choice(string.ascii_letters + string.digits) for _ in range(n)))
     tick = lambda s: clock.__setitem__(0, clock[0] + s)  # noqa: E731
     day = "2026-11-02"
 
@@ -761,7 +766,7 @@ def _round_two(svc, tick, drain, attempt, day):
                     ("dana", "Average order value by channel this year"), ("ravi", "Gross margin by category in October")):
         svc.pin(user, log_[q + "|" + user])
     tick(600)
-    evt = {"load": "L-1102-0630", "source": "erp", "tables": ["orders", "customers"], "rows_changed": 14}
+    evt = {"load": "L-0861", "source": "erp", "tables": ["orders", "customers"], "rows_changed": 14}
     h, body = signed(svc, evt)
     svc.load_webhook(h, body)
     svc.load_webhook(h, body)                                   # the sender retries: handled once
@@ -772,6 +777,6 @@ def _round_two(svc, tick, drain, attempt, day):
     tick(1800)
     svc.classify("lena", "orders.coupon_code", "finance")
     tick(1800)
-    svc.load_webhook(*signed(svc, {"load": "L-1102-1200", "source": "dbt", "tables": ["orders"], "rows_changed": 0}))
+    svc.load_webhook(*signed(svc, {"load": "L-0862", "source": "dbt", "tables": ["orders"], "rows_changed": 0}))
     drain()
     drain()
