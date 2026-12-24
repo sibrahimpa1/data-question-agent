@@ -159,7 +159,7 @@
   }
 
   /* ---------- the Ask sheet */
-  const A = { q: null, spec: null, slots: null, a: null, lens: "result", path: null, trail: null, tree: null, by: null, what: null, sc: null, fc: null, cell: null, all: false, seq: 0 };
+  const A = { q: null, spec: null, slots: null, a: null, lens: "result", path: null, trail: null, tree: null, by: null, what: null, sc: null, tg: null, aim: null, fc: null, cell: null, all: false, seq: 0 };
   const same = (x, y) => Engine.text(x) === Engine.text(y);
 
   async function ask(p) {
@@ -171,8 +171,8 @@
     A.next = null;
     if (!spec) A.q = q || FIRST;
     else if (!keepSlots) A.q = null;
-    Object.assign(A, { a: null, spec, path: null, trail: null, tree: null, by: null, what: null, sc: null, fc: null, cell: null, all: false, error: false });
-    A.lens = p.get("lens") || (p.get("why") ? "why" : "result");
+    Object.assign(A, { a: null, spec, path: null, trail: null, tree: null, by: null, what: null, sc: null, tg: null, aim: null, fc: null, cell: null, all: false, error: false });
+    A.lens = LENS.some((l) => l[0] === p.get("lens")) ? p.get("lens") : p.get("why") ? "why" : "result";
     $("#q").value = view.p.toString() ? A.q || "" : "";
     if (!can("ask")) return;
     A.ctx = Engine.text(ctx());
@@ -203,8 +203,13 @@
       A.what = A.what || firstWhat();
       A.sc = await call("scenario", { spec: A.spec, levers: A.what.levers, response: A.what.response });
     }
+    if (name === "target" && !A.tg && GOALS.includes(A.spec.metric)) {
+      A.aim = A.aim || { response: 0 };
+      A.tg = await call("target", Object.assign({ spec: A.spec }, A.aim));
+    }
     if (name === "forecast" && !A.fc) A.fc = await call("forecast", { spec: A.spec });
   }
+  const GOALS = ["revenue", "booked", "profit", "margin"];
   /* Start from the cause when there is one: what if South's discount on Tools had stayed where it was? */
   function firstWhat() {
     const where = {}, t = A.trail;
@@ -259,7 +264,7 @@
     }).join("") + "</div>";
   }
 
-  const LENS = [["result", "Result"], ["why", "Why"], ["whatif", "What if"], ["forecast", "Forecast"], ["sql", "SQL"]];
+  const LENS = [["result", "Result"], ["why", "Why"], ["whatif", "What if"], ["target", "Target"], ["forecast", "Forecast"], ["sql", "SQL"]];
   const card = (html) => '<section class="card">' + html + "</section>";
   function askView() {
     if (!can("ask")) return denied("Admins run the service and can't query data", ["marco", "dana"]);
@@ -287,7 +292,7 @@
     if (a.unused && a.unused.length) h += '<div class="tell plain"><span class="coin s warn">' + ic("triangle-alert") + "</span><p><b>Not used:</b> " + esc(a.unused.join(", ")) + ".</p>" + (a.draft && a.draft.ok ? '<button class="btn sm" data-do="lens" data-v="sql">A sample query covers it</button>' : "") + "</div>";
     if (a.scope) h += '<div class="tell plain"><span class="coin s soft">' + ic("lock") + "</span><p>" + esc(a.scope) + " only. " + esc(me().name) + " reads one region.</p></div>";
     h += '<div class="lens">' + seg("View", LENS, A.lens, "lens") + '<div class="row">' + (saved ? '<a class="btn sm" href="#/board">' + ic("check") + "On the board</a>" : '<button class="btn sm" data-do="keep">' + ic("bookmark") + "Save to board</button>") + '<button class="btn sm icon" data-do="share" aria-label="Copy link" data-tip="Copy link">' + ic("link") + '</button><button class="btn sm icon" data-do="csv" aria-label="Download CSV" data-tip="Download CSV">' + ic("download") + "</button></div></div>";
-    return h + '<div class="sub">' + ({ why, whatif, forecast, sql }[A.lens] ? { why, whatif, forecast, sql }[A.lens](a) : result(a, told)) + "</div>";
+    return h + '<div class="sub">' + ({ why, whatif, target, forecast, sql }[A.lens] ? { why, whatif, target, forecast, sql }[A.lens](a) : result(a, told)) + "</div>";
   }
 
   const heads = (a) => a.columns.map((c, i) => i < a.spec.by.length ? c[0].toUpperCase() + c.slice(1) : c === "previous" ? a.previous[2] : c === "change" ? "Change" : a.previous ? a.period[2] : METRIC[c].name);
@@ -350,13 +355,37 @@
 
   const stat = (label, value, more) => '<div class="well"><span class="label">' + esc(label) + '</span><div class="value">' + value + "</div>" + (more || "") + "</div>";
 
+  const opts = (list, now) => list.map(([v, t]) => '<option value="' + esc(v) + '"' + (String(v) === String(now) ? " selected" : "") + ">" + esc(t) + "</option>").join("");
+  const REACT = [[0, "Not at all"], [0.8, "A little"], [1.5, "Clearly"], [2.5, "Strongly"]];
+
+  /* The other way round: a figure to reach, and what alone would reach it. */
+  const WAYS = { discount: ["Discount", "tag"], volume: ["Units sold", "layers"], cost: ["Unit cost", "database"] };
+  function target(a) {
+    if (!GOALS.includes(a.spec.metric)) return state("target", "Targets work on money and margin", "", ["revenue"].concat(me().data === "finance" ? ["profit", "margin"] : []).map((m) => '<button class="btn" data-do="metric" data-v="' + m + '">' + METRIC[m].name + "</button>").join(""));
+    const t = A.tg, u = a.unit, aim = A.aim || { response: 0 }, goal = aim.goal != null ? aim.goal : t && t.goal;
+    let h = '<div class="well form"><label class="f">Get ' + esc(METRIC[a.spec.metric].name.toLowerCase()) + " to" + '<span class="field">' + (u === "money" ? "<i>$</i>" : "") + '<input type="number" id="goal" step="any" value="' + (goal == null ? "" : goal) + '">' + (u === "pct" ? "<i>%</i>" : "") + '</span></label><label class="f">Buyers react to price<select id="aimresponse">' + opts(REACT, aim.response) + "</select></label></div>";
+    if (!t) return h + waiting();
+    if (t.kind === "refused") return state("lock", "Not available to " + me().name, "The query " + t.why + ".", "", "bad");
+    if (t.kind === "invalid") return h + '<p class="lapse" role="alert">' + esc(t.why[0].toUpperCase() + t.why.slice(1)) + ".</p>";
+    if (t.kind !== "target") return h + state("search", "No orders to work from");
+    h += '<div class="grid g-fit">' + stat(t.period, num(t.now, u)) + stat("Target", num(t.goal, u), '<div class="row small muted">' + tag(t.goal === t.now ? "Already there" : u === "pct" ? delta(t.goal - t.now, u) : part(+(t.goal - t.now).toFixed(2), u), "accent") + "</div>") + (t.before != null ? stat(t.before_name, num(t.before, u)) : "") + "</div>";
+    if (!t.ways.length) return h;
+    const places = [...new Set(t.ways.map((w) => JSON.stringify(w.where)))].sort((x, y) => y.length - x.length);
+    return h + places.map((p) => {
+      const ws = t.ways.filter((w) => JSON.stringify(w.where) === p), name = Object.values(JSON.parse(p)).flat().reverse().join(", ");
+      return "<section><h2 class=\"h3\">" + esc("Any one of these" + (name ? ", in " + name + " only" : ", across the whole question")) + '</h2><div class="grid g3 tight ways">' + ws.map((w) => {
+        const [label, icon] = WAYS[w.what], to = w.what === "discount" ? num(w.to, "pct") : (w.to > 0 ? "+" : w.to < 0 ? "-" : "") + num(Math.abs(w.to || 0), "pct");
+        return '<div class="well way' + (w.reached ? "" : " no") + '"><span class="row"><span class="coin s soft">' + ic(icon) + "</span><b>" + label + "</b></span>" + (w.reached ? '<span class="value">' + to + "</span>" + '<span class="small muted">' + (w.what === "discount" ? "for every order, now " + num(w.from, "pct") + " on average" : "on " + esc(t.period)) + '</span><button class="btn sm" data-do="try" data-v="' + t.ways.indexOf(w) + '" aria-label="Open in What if: ' + label + (name ? ", " + esc(name) : "") + '">Open in What if</button>' : '<span class="value">Not enough</span><span class="small muted">' + (w.gives == null ? "Nothing sold at that setting" : "The best it gives is " + num(w.gives, u)) + "</span>") + "</div>";
+      }).join("") + "</div></section>";
+    }).join("");
+  }
+
   function whatif() {
     const w = A.what || firstWhat(), r = A.sc;
-    const opts = (list, now) => list.map(([v, t]) => '<option value="' + esc(v) + '"' + (String(v) === String(now) ? " selected" : "") + ">" + esc(t) + "</option>").join("");
     const pick = (i, d, all, lv) => '<label class="f">' + d[0].toUpperCase() + d.slice(1) + '<select data-lever="' + i + '" data-k="' + d + '">' + opts([["", all]].concat(B.members[d].map((m) => [m, m])), (lv.where[d] || [""])[0]) + "</select></label>";
-    let h = '<div class="well sub">' + w.levers.map((lv, i) => '<div class="form"><label class="f">Change<select data-lever="' + i + '" data-k="what">' + opts([["discount", "Discount, to"], ["volume", "Units sold, by"]].concat(!r || r.sees_cost !== false ? [["cost", "Unit cost, by"]] : []), lv.what) + '</select></label><label class="f">Percent<input type="number" data-lever="' + i + '" data-k="to" value="' + lv.to + '" min="' + (lv.what === "discount" ? 0 : -90) + '" max="' + (lv.what === "discount" ? 90 : 300) + '" step="1" style="width:96px"></label>' +
+    let h = '<div class="well sub">' + w.levers.map((lv, i) => '<div class="form"><label class="f">Change<select data-lever="' + i + '" data-k="what">' + opts([["discount", "Discount, to"], ["volume", "Units sold, by"]].concat(!r || r.sees_cost !== false ? [["cost", "Unit cost, by"]] : []), lv.what) + '</select></label><label class="f">Percent<input type="number" data-lever="' + i + '" data-k="to" value="' + lv.to + '" min="' + (lv.what === "discount" ? 0 : -90) + '" max="' + (lv.what === "discount" ? 90 : 300) + '" step="any" style="width:96px"></label>' +
       pick(i, "region", "Every region", lv) + pick(i, "category", "Every category", lv) + pick(i, "channel", "Every channel", lv) + (i ? '<button class="btn icon" data-do="unlever" data-v="' + i + '" aria-label="Remove this change">' + ic("x") + "</button>" : "") + "</div>").join("");
-    h += '<div class="form"><label class="f">Buyers react to price<select data-k="response">' + opts([[0, "Not at all"], [0.8, "A little"], [1.5, "Clearly"], [2.5, "Strongly"]], w.response) + "</select></label>" + (w.levers.length < 3 ? '<button class="btn" data-do="lever">' + ic("plus") + "Add a change</button>" : "") + "</div></div>";
+    h += '<div class="form"><label class="f">Buyers react to price<select data-k="response">' + opts(REACT, w.response) + "</select></label>" + (w.levers.length < 3 ? '<button class="btn" data-do="lever">' + ic("plus") + "Add a change</button>" : "") + "</div></div>";
     if (!r) return h + waiting();
     if (r.kind === "invalid") return h + '<p class="lapse" role="alert">' + esc(r.why[0].toUpperCase() + r.why.slice(1)) + ".</p>";
     if (r.kind !== "scenario") return h + state(r.why ? "lock" : "search", r.why ? "Not available to " + me().name : "No orders match", r.why ? "The query " + r.why + "." : "");
@@ -495,6 +524,13 @@
     path(b) { walk((A.path.length ? A.path : A.trail.steps || []).slice(0, +b.dataset.v)); },
     drill(b) { walk(A.path.concat({ dim: A.by && A.tree.splits.some((s) => s.dim === A.by) ? A.by : A.tree.splits[0].dim, is: b.dataset.v })); },
     lever() { A.what.levers.push({ what: "volume", to: 10, where: {} }); rethink(); },
+    async try(b) {
+      const w = A.tg.ways[+b.dataset.v];
+      A.what = { levers: [{ what: w.what, to: w.to, where: Object.assign(JSON.parse(JSON.stringify(A.spec.where)), w.where) }], response: A.tg.response };
+      Object.keys(A.what.levers[0].where).forEach((d) => { if (d === "customer") delete A.what.levers[0].where[d]; });
+      A.sc = null;
+      await step(() => lens("whatif"), () => { A.lens = "whatif"; });
+    },
     unlever(b) { A.what.levers.splice(+b.dataset.v, 1); rethink(); },
     keep() {
       const item = { id: "n" + Date.now(), owner: S.me, shared: false, spec: A.spec, title: A.a.sentence.map((p) => p.t).join(""), cert: null };
@@ -524,8 +560,17 @@
   function walk(path) { step(() => call("tree", { spec: A.spec, path }).then((t) => { A.tree = t; A.path = path; A.by = null; })); }
   let think = 0;
   function rethink() {
-    const n = ++think, w = A.what;
-    step(() => call("scenario", { spec: A.spec, levers: w.levers, response: w.response }).then((r) => { if (n === think) A.sc = r; }));
+    const n = ++think, w = A.what, asked = JSON.stringify(w);
+    step(() => call("scenario", Object.assign({ spec: A.spec }, JSON.parse(asked))).then((r) => { if (n === think) A.sc = r; })).then(() => { if (n === think && A.what === w && JSON.stringify(w) !== asked) rethink(); });
+  }
+  function reach() {
+    const n = ++think, aim = A.aim, asked = JSON.stringify(aim);
+    step(() => call("target", Object.assign({ spec: A.spec }, JSON.parse(asked))).then((r) => { if (n === think) A.tg = r; })).then(() => { if (n === think && A.aim === aim && JSON.stringify(aim) !== asked) reach(); });
+  }
+  /* Kept as it is typed, so an answer that arrives halfway doesn't put the old number back. */
+  function typed(t) {
+    if (t.id === "goal" && A.aim) { if (t.value === "") delete A.aim.goal; else A.aim.goal = +t.value; }
+    if (t.dataset.k === "to" && A.what) A.what.levers[+t.dataset.lever].to = t.value === "" ? 0 : +t.value;
   }
 
   /* ---------- the frame */
@@ -559,6 +604,7 @@
     if (name === "ask") { ask(p); if (atHome()) home(); if (!A.a) render(); } else SHEET[name].open();
   }
 
+  let drawing = false;                                   // replacing a field that has unsaved typing makes the browser send one last change for it
   let want = null;                                       // where the focus goes back to after a menu
   function render() {
     const act = document.activeElement, id = act && act.closest && act.closest("#sheet") && (act.id ? "#" + CSS.escape(act.id) : act.dataset.do ? '[data-do="' + act.dataset.do + '"]' + (act.dataset.v != null ? '[data-v="' + CSS.escape(act.dataset.v) + '"]' : "") : act.dataset.lever ? '[data-lever="' + act.dataset.lever + '"][data-k="' + act.dataset.k + '"]' : null);
@@ -570,7 +616,10 @@
     $("#tabs").innerHTML = TABS.map(([v, t, i]) => '<a href="#/' + v + '"' + (v === view.name ? ' aria-current="page"' : "") + '><span class="ico">' + ic(i) + "</span>" + t + (counts[v] ? '<span class="count">' + counts[v] + "</span>" : "") + "</a>").join("");
     $("#next").innerHTML = pickSome(D.questions.filter((q) => q.ask !== A.q), 6).map((q) => '<button type="button" data-do="q" data-v="' + esc(q.ask) + '">' + esc(q.ask) + "</button>").join("");
     $("#askbox").hidden = !can("ask");
-    $("#sheet").innerHTML = view.name === "ask" ? askView() : SHEET[view.name].html();
+    const html = view.name === "ask" ? askView() : SHEET[view.name].html();
+    drawing = true;
+    $("#sheet").innerHTML = html;
+    drawing = false;
     document.title = (view.name === "ask" ? A.q || "Ask" : TABS.find((t) => t[0] === view.name)[1]) + " | Quarry";
     document.querySelectorAll("#sheet .stack").forEach((t) => {      // on a phone each row is a list, so its values carry the column names
       const names = [...t.querySelectorAll("thead th")].map((x) => x.textContent);
@@ -613,8 +662,16 @@
     e.stopPropagation();
     open($("#who"), D.people.map((p) => ({ t: p.name, s: p.title, on: p.id === S.me, run: () => ACT.be({ dataset: { v: p.id } }) })), "Who is asking");
   });
+  document.addEventListener("input", (e) => typed(e.target));
   document.addEventListener("change", (e) => {
+    if (drawing) return;
     const t = e.target, k = t.dataset.k;
+    if (t.id === "goal" || t.id === "aimresponse") {
+      typed(t);
+      if (t.id === "aimresponse") A.aim.response = +t.value;
+      A.tg = null;
+      return reach();
+    }
     if (!k || !A.what) return SHEET[view.name] && SHEET[view.name].change && SHEET[view.name].change(t);
     if (view.name !== "ask") return SHEET[view.name].change(t);
     if (k === "response") A.what.response = +t.value;

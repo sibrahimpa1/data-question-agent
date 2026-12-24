@@ -136,6 +136,7 @@ OPS = {
     "trail": lambda ctx, a: explain.trail(S.check(a["spec"], ctx), ctx),
     "tree": lambda ctx, a: explain.tree(S.check(a["spec"], ctx), ctx, a.get("path") or []),
     "scenario": lambda ctx, a: explain.scenario(S.check(a["spec"], ctx), ctx, a["levers"], a.get("response", 0)),
+    "target": lambda ctx, a: explain.target(S.check(a["spec"], ctx), ctx, a.get("goal"), a.get("response", 0)),
     "forecast": lambda ctx, a: explain.forecast(S.check(a["spec"], ctx), ctx),
     "metrics": lambda ctx, a: metrics(ctx),
     "trends": lambda ctx, a: trends(ctx),

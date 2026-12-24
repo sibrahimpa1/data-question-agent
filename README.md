@@ -10,11 +10,14 @@ Ask a sales warehouse in plain English. Quarry shows what the question was taken
 
 - **Reads a question into a checked spec.** No model is needed for that. Click any part of the sentence to change it. Words it didn't use are listed.
 - **Explains a change.** The change is split by region, category, product and so on into parts that add up to it, then down to discount, cost, volume or mix.
+- **Works back from a target.** Name a margin, profit or revenue figure and see the discount, volume or unit cost that would reach it alone, in the corner the change came from and across the board, or that nothing would.
 - **What if and what next.** What-ifs re-price the real order lines and give the break-even volume. Forecasts use whichever simple method missed least on past months, and show that miss.
 - **Defines metrics once.** One person proposes a new version and sees every number it would move. Someone else approves it.
 - **Certified answers lapse.** When a load adds an order status or a metric changes version, the board says which certified answers no longer hold and why.
 - **Limits rows as well as columns.** Priya sees South only. The compare view runs one question as each role and checks that Priya's answer equals the South part of finance's.
 - **Checks a model's draft.** A drafted query is compared with the metric layer's own result, and a drafted sentence is held back if it states a number that isn't in the rows.
+
+![What it would take to bring gross margin back to the month before](docs/screenshots/target.png)
 
 ![The board after a load: certified answers that lapsed, with the reason](docs/screenshots/board.png)
 
@@ -25,9 +28,10 @@ Ask a sales warehouse in plain English. Quarry shows what the question was taken
 ## Try in the demo
 
 1. Open **Why** on the first question and follow the fall in margin to South, then Tools.
-2. On **Board**, run the three loads. The third one brings a status nobody has decided how to count.
-3. On **Metrics**, choose "Change what counts", add the new status, propose it, then approve it as someone else.
-4. On **Access**, open SQL and try to get past the guard, as Marco or as Priya.
+2. Open **Target** next to it to see what would bring the margin back, then open one of the answers in **What if**.
+3. On **Board**, run the three loads. The third one brings a status nobody has decided how to count.
+4. On **Metrics**, choose "Change what counts", add the new status, propose it, then approve it as someone else.
+5. On **Access**, open SQL and try to get past the guard, as Marco or as Priya.
 
 ## Run it
 
@@ -56,7 +60,7 @@ Python 3.9 or later. The core uses the standard library only. No API key is need
 |---|---|
 | Guard: policy, authorizer, row views, limits | `quarry/guard.py` |
 | Metric layer: definitions compiled to SQL | `quarry/semantic.py`, `quarry/reader.py` |
-| Why, what if, forecast | `quarry/explain.py` |
+| Why, what if, target, forecast | `quarry/explain.py` |
 | Certificates, comparing loads, impact, role proof | `quarry/live.py` |
 | Drafts and number checks | `quarry/agent.py` |
 | Signals, Monday report, corrections, pins | `quarry/insights.py`, `report.py`, `learn.py`, `pins.py` |
@@ -83,6 +87,8 @@ Python 3.9 or later. The core uses the standard library only. No API key is need
 
 - The warehouse is SQLite. Snowflake, Slack and email are mocks behind adapters.
 - The reader knows the metrics and dimensions in `quarry/semantic.py`. Other questions need a model or your own SQL.
+- What-ifs and targets assume everything else stays the same. How strongly buyers react to price is the asker's guess, not an estimate from the data.
+- The Monday report covers one fixed week of the sample data.
 - What the page saves stays in that browser. The page doesn't talk to the service.
 - SQLite's limit on the size of one value needs Python 3.11. Older versions have the work and time limits only.
 

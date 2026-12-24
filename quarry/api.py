@@ -14,7 +14,7 @@ Every caller has a token-bucket rate limit and a daily share of the warehouse. M
     GET  /api/definitions/{id}/what-if     every query the definition would change, before and after
     POST /api/definitions/{id}/apply|dismiss
     POST /api/read                         {"question": ...}: read into a governed metric, with every other reading and its value
-    POST /api/analysis/{op}                {"spec": ...}: open, trail, tree, scenario, forecast, proof
+    POST /api/analysis/{op}                {"spec": ...}: open, trail, tree, scenario, target, forecast, proof
     GET/POST /api/analyses                 saved analyses, own and shared; DELETE /api/analyses/{id}; POST /api/analyses/{id}/certify
     GET  /api/metrics                      every metric, its rules, version and last month's value
     GET/POST /api/metrics/changes          {"metric": ..., "rules": ..., "note": ...}: propose a new version, with its impact
@@ -191,7 +191,7 @@ def make_app(svc=None, today=lambda: time.strftime("%Y-%m-%d")):
 
     @app.post("/api/analysis/{op}")
     def analysis(op: str, body: dict = Body(...), who: str = Depends(identity)):
-        if op not in ("open", "trail", "tree", "scenario", "forecast", "proof"):
+        if op not in ("open", "trail", "tree", "scenario", "target", "forecast", "proof"):
             raise HTTPException(404, "Not found.")
         return guard(svc.analyse, who, op, body)
 

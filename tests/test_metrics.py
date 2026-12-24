@@ -378,3 +378,55 @@ def test_the_metric_api():
     assert c.post(f"/api/metrics/changes/{p.json()['id']}/approve", headers=h("ravi")).status_code == 403
     assert c.post(f"/api/metrics/changes/{p.json()['id']}/approve", headers=h("marco")).json()["_status"] == "approved"
     assert c.delete(f"/api/analyses/{a.json()['id']}", headers=h("dana")).status_code == 204
+
+
+# ---------------------------------------------------------------- targets
+
+@pytest.mark.parametrize("metric,goal,response", [("margin", None, 0), ("margin", 40.0, 1.5), ("profit", None, 0.8), ("revenue", 250_000, 1.5), ("booked", 200_000, 0)])
+def test_every_way_to_a_target_gets_there_when_tried_in_a_what_if(metric, goal, response):
+    sp = spec(metric, compare="previous")
+    t = explain.target(sp, FIN, goal, response)
+    key, up = explain.GOALS[metric], t["goal"] > t["now"]
+    assert any(w["reached"] for w in t["ways"])
+    for w in t["ways"]:
+        tried = lambda to: explain.scenario(sp, FIN, [{"what": w["what"], "to": to, "where": w["where"]}], response)["now"][key]  # noqa: E731
+        lo, hi = explain.LEVERS[w["what"]]
+        if w["reached"]:
+            assert tried(w["to"]) == w["gives"] and (w["gives"] >= t["goal"] if up else w["gives"] <= t["goal"])
+            if w["to"] != w["from"]:            # a tenth less isn't enough
+                less = round(w["to"] + (0.1 if w["to"] < w["from"] else -0.1), 1)
+                assert tried(less) < t["goal"] if up else tried(less) > t["goal"]
+        else:
+            assert all((tried(v) < t["goal"]) == up for v in range(lo, hi + 1, 30))
+
+
+def test_a_target_starts_from_the_cause_and_aims_for_the_period_before():
+    t = explain.target(spec("margin", compare="previous"), FIN)
+    assert t["goal"] == t["before"] and t["before_name"] == "September 2026"
+    first = t["ways"][0]
+    assert first["what"] == "discount" and first["where"] == {"region": ["South"], "category": ["Tools"]} and first["to"] < first["from"]
+
+
+def test_a_target_already_met_needs_nothing():
+    now = explain.target(spec("margin"), FIN)["now"]
+    assert explain.target(spec("margin"), FIN, now)["ways"] == []
+
+
+@pytest.mark.parametrize("goal", [True, "44", float("nan"), float("inf"), 1e15])
+def test_a_target_is_a_number(goal):
+    with pytest.raises(S.Bad):
+        explain.target(spec("margin"), FIN, goal)
+    with pytest.raises(S.Bad):
+        explain.target(spec("orders"), FIN, 10)
+
+
+def test_a_target_shows_no_cost_to_someone_who_cannot_read_it():
+    s = Service(Store())
+    sp = {"metric": "margin", "period": LAST}
+    assert s.analyse("dana", "target", {"spec": sp})["kind"] == "refused"
+    out = s.analyse("dana", "target", {"spec": dict(sp, metric="revenue")})
+    assert {w["what"] for w in out["ways"]} == {"discount", "volume"}
+    south = s.analyse("priya", "target", {"spec": dict(sp, metric="revenue")})
+    assert south["now"] < out["now"]
+    with pytest.raises(Forbidden):
+        s.analyse("lena", "target", {"spec": sp})

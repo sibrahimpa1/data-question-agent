@@ -277,11 +277,20 @@ def _levers(levers, ctx):
 def scenario(spec, ctx, levers, response=0.0):
     """The period again with a different discount (to N%), volume or unit cost (by N%) for part of the business.
     `response` is how strongly buyers react to price: at 1.5, a price 10% lower sells about 15% more."""
-    if isinstance(response, bool) or not isinstance(response, (int, float)) or not 0 <= response <= 5:
-        raise S.Bad("buyer response goes from 0 to 5")
+    _response(response)
     levers = _levers(levers, ctx)
+    got = _lines(spec, ctx, sorted({d for lv in levers for d in lv["where"]}))
+    return got if isinstance(got, dict) else _reprice(got, levers, response)
+
+
+def _response(r):
+    if isinstance(r, bool) or not isinstance(r, (int, float)) or not 0 <= r <= 5:
+        raise S.Bad("buyer response goes from 0 to 5")
+
+
+def _lines(spec, ctx, dims):
+    """The period's order lines, summed by `dims` and discount: (rows, dims, whether cost could be read, the period's name)."""
     rng = S.resolve(spec["period"], S.facts(ctx)["last"])
-    dims = sorted({d for lv in levers for d in lv["where"]})
     sp = dict(spec, metric="revenue" if S.owner_of_rules(spec["metric"]) == "revenue" else spec["metric"], by=[])
     needs, where = S.conditions(sp, rng, ctx)
     needs |= {"oi", "p"}.union(*[S.DIMS[d]["needs"] for d in dims])
@@ -295,9 +304,14 @@ def scenario(spec, ctx, levers, response=0.0):
             return {"kind": "refused", "why": S.why_refused(r)}
     if not r["rows"]:
         return {"kind": "empty"}
+    return r["rows"], dims, sees_cost, S.period_name(rng)
+
+
+def _reprice(lines, levers, response):
+    rows, dims, sees_cost, period = lines
     zero = lambda: {"units": 0.0, "list": 0.0, "net": 0.0, "cost": 0.0}  # noqa: E731
     was, now, slice_was, slice_now, deeper = zero(), zero(), zero(), zero(), False
-    for row in r["rows"]:
+    for row in rows:
         at, (disc, units, lst) = dict(zip(dims, row)), row[len(dims):len(dims) + 3]
         cost = row[-1] if sees_cost else 0.0
         d2, vol, c2, hit = disc, 1.0, cost, False
@@ -323,13 +337,92 @@ def scenario(spec, ctx, levers, response=0.0):
         deeper |= hit and vol > 0
     f = lambda t: dict({"revenue": round(t["net"], 2), "units": round(t["units"], 1), "discount": round(100 * (1 - t["net"] / t["list"]), 1) if t["list"] else 0.0},  # noqa: E731
                        **({"profit": round(t["net"] - t["cost"], 2), "margin": round(100 * (1 - t["cost"] / t["net"]), 1) if t["net"] else None} if sees_cost else {}))
-    out = {"kind": "scenario", "period": S.period_name(rng), "was": f(was), "now": f(now), "levers": levers, "response": response, "sees_cost": sees_cost}
+    out = {"kind": "scenario", "period": period, "was": f(was), "now": f(now), "levers": levers, "response": response, "sees_cost": sees_cost}
     if deeper and sees_cost and slice_now["units"] and slice_was["units"]:
         per_unit = (slice_now["net"] - slice_now["cost"]) / slice_now["units"]
         before_profit = slice_was["net"] - slice_was["cost"]
         out["break_even"] = round(100 * (before_profit / per_unit / slice_was["units"] - 1), 1) if per_unit > 0 else None
         out["loses_on_each"] = per_unit <= 0
     return out
+
+
+# ---------------------------------------------------------------- what it would take
+
+GOALS = {"revenue": "revenue", "booked": "revenue", "profit": "profit", "margin": "margin"}
+
+
+def target(spec, ctx, goal=None, response=0.0):
+    """The other way round: a figure to reach, and the smallest change of each kind that reaches it. Tried in the corner the
+    last change came from and across everything asked about. Each answer is found by re-pricing the real order lines, so
+    putting it into scenario() gives the same figure. Without a goal it aims for the period before."""
+    key = GOALS.get(spec["metric"])
+    if not key:
+        raise S.Bad("a target needs net revenue, booked revenue, gross profit or gross margin")
+    _response(response)
+    if goal is not None and (isinstance(goal, bool) or not isinstance(goal, (int, float)) or not math.isfinite(goal) or abs(goal) > 1e12):
+        raise S.Bad("the target is a number")
+    unit, flat = S.METRICS[spec["metric"]]["unit"], dict(spec, by=[])
+    a = S.run(dict(flat, compare=spec.get("compare") or "previous"), ctx)
+    if a["kind"] != "answer":
+        return {"kind": "refused", "why": a["why"]}
+    if a["empty"]:
+        return {"kind": "empty"}
+    goal = a["was"] if goal is None else goal
+    if goal is None:
+        return {"kind": "empty"}
+    goal, up = round(float(goal), 1 if unit == "pct" else 2), goal > a["total"]
+    out = {"kind": "target", "metric": spec["metric"], "name": S.METRICS[spec["metric"]]["name"], "unit": unit, "now": a["total"], "goal": goal,
+           "before": a["was"], "before_name": a["previous"][2], "period": a["period"][2], "response": response, "ways": []}
+    if goal == a["total"]:
+        return out
+    t = trail(spec, ctx)
+    corner = {s["dim"]: [s["is"]] for s in t.get("steps") or []} if t["kind"] == "tree" else {}
+    for where in ([corner] if corner else []) + [{}]:
+        lines = _lines(flat, ctx, sorted(where))
+        if isinstance(lines, dict):
+            return lines
+        mine = [r for r in lines[0] if all(r[lines[1].index(d)] in v for d, v in where.items())]
+        n = len(lines[1])
+        lst = sum(r[n + 2] for r in mine)
+        disc = round(100 * sum(r[n] * r[n + 2] for r in mine) / lst, 1) if lst else 0.0
+        for what in ("discount", "volume") + (("cost",) if key != "revenue" else ()):
+            start = disc if what == "discount" else 0.0
+            to, got = _reach(lines, what, where, start, key, goal, up, response)
+            out["ways"].append({"what": what, "where": where, "from": start, "to": to, "gives": got, "reached": to is not None})
+    out["ways"].sort(key=lambda w: not w["reached"])
+    return out
+
+
+def _reach(lines, what, where, start, key, goal, up, response):
+    """(setting, result): the setting nearest to today's, in tenths of a percent, that reaches the goal; (None, the best there is) when none does."""
+    lo, hi = LEVERS[what]
+
+    def at(tenths):
+        v = _reprice(lines, [{"what": what, "to": tenths / 10.0, "where": where}], response)["now"][key]
+        return (-math.inf if up else math.inf) if v is None else v
+
+    ok = lambda v: v >= goal if up else v <= goal  # noqa: E731
+    if start and ok(at(round(start * 10))):         # the same discount for everyone does it already
+        return start, at(round(start * 10))
+    best, found = None, []
+    for way in (1, -1):         # outwards from today in whole steps, then back in tenths. Not a bisection: with buyers reacting, a discount can help and then hurt
+        near = round(start * 10)
+        step = 10 if what == "discount" else 20
+        while True:
+            x = max(lo * 10, min(hi * 10, near + way * step))
+            if x == near:
+                break
+            v = at(x)
+            best = v if best is None or (v > best if up else v < best) else best
+            if ok(v):
+                fine = next(y for y in range(near + way, x + way, way) if ok(at(y)))
+                found.append((abs(fine - start * 10), fine))
+                break
+            near = x
+    if not found:
+        return None, best if best is not None and math.isfinite(best) else None
+    x = min(found)[1]
+    return x / 10.0, at(x)
 
 
 # ---------------------------------------------------------------- forecast

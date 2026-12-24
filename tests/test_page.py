@@ -48,3 +48,16 @@ def test_a_waiting_proposal_is_worked_out_again_after_a_load(seen):
 
 def test_what_a_change_would_move_belongs_to_the_change_shown(seen):
     assert seen["an_impact_that_arrives_late"] == {"offers": False}
+
+
+def test_a_target_opens_as_a_what_if_with_the_same_answer(seen):
+    got = seen["a_target_tried_as_a_what_if"]
+    assert got["goal"] == "44.3" and got["lever"] == got["discount"] and got["shown"]
+
+
+def test_a_link_to_an_unknown_view_opens_the_result(seen):
+    assert seen["a_view_that_does_not_exist"] == {"on": "Result"}
+
+
+def test_a_number_being_typed_survives_the_next_answer(seen):
+    assert seen["typing_a_target_then_choosing"] == {"goal": "43", "shown": True}

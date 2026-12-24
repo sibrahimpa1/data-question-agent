@@ -90,6 +90,29 @@ const cases = {
     await q.until(() => !q.$(".wait"), "impact");
     return { before, after: q.store().changes[0].impact.rows[0].before, metric: q.$(".mrow").textContent };
   },
+  async a_target_tried_as_a_what_if() {
+    const p = open("#/ask?lens=target");
+    await p.idle("target");
+    const goal = p.$("#goal").value, discount = p.$(".way .value").textContent;
+    p.click('[data-do="try"]');
+    await p.until(() => p.$('[data-k="to"]') && !p.$(".wait"), "what if");
+    return { goal, discount, lever: p.$('[data-k="to"]').value + "%", shown: p.text().includes(goal + "%") };
+  },
+  async typing_a_target_then_choosing() {
+    const p = open("#/ask?lens=target");
+    await p.idle("target");
+    p.$("#goal").value = "43";
+    pick(p, "#goal", "input");
+    p.$("#aimresponse").value = "1.5";
+    pick(p, "#aimresponse", "change");
+    await p.until(() => p.$(".way"), "the new target");
+    return { goal: p.$("#goal").value, shown: p.text().includes("43.0%") };
+  },
+  async a_view_that_does_not_exist() {
+    const p = open("#/ask?lens=nothing");
+    await p.idle("ask");
+    return { on: (p.$('[data-do="lens"][aria-pressed="true"]') || {}).textContent };
+  },
   async an_impact_that_arrives_late() {
     const p = open("#/metrics");
     await p.idle("metrics");

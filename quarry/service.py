@@ -690,7 +690,7 @@ class Service:
         """One operation of the metric layer (read a question, open a spec, explain, what-if, forecast), as this person."""
         need = {"proof": "access.proof", "impact": "metrics.propose"}.get(op, "ask")
         self._require(user, need)
-        if op not in ("ask", "open", "trail", "tree", "scenario", "forecast", "metrics", "impact", "proof"):
+        if op not in ("ask", "open", "trail", "tree", "scenario", "target", "forecast", "metrics", "impact", "proof"):
             raise KeyError(op)
         if op == "ask" and (not isinstance(args.get("question"), str) or not 0 < len(args["question"].strip()) <= MAX_QUESTION):
             raise ValueError(f"ask a question of up to {MAX_QUESTION} characters")

@@ -169,7 +169,8 @@ def test_browser_engine_matches_cpython():
     ops = [("ask", {"question": q["ask"], "ctx": {"role": role}}) for q in QUESTIONS for role in ("finance", "south")]
     ops += [("trail", {"spec": margin, "ctx": {"role": "finance"}}), ("tree", {"spec": margin, "path": [{"dim": "region", "is": "South"}], "ctx": {"role": "finance"}}),
             ("scenario", {"spec": margin, "levers": [{"what": "discount", "to": 10, "where": {"region": ["South"]}}], "response": 1.2, "ctx": {"role": "finance"}}),
-            ("forecast", {"spec": sales, "ctx": {"role": "sales"}}), ("metrics", {"ctx": late}), ("proof", {"spec": sales, "ctx": late}),
+            ("forecast", {"spec": sales, "ctx": {"role": "sales"}}), ("target", {"spec": margin, "response": 1.5, "ctx": {"role": "finance"}}),
+            ("target", {"spec": sales, "goal": 260000, "ctx": {"role": "south"}}), ("trends", {"ctx": {"role": "south"}}), ("metrics", {"ctx": late}), ("proof", {"spec": sales, "ctx": late}),
             ("impact", {"metric": "revenue", "rules": {"statuses": ["completed", "partial"]}, "specs": [sales], "ctx": late}),
             ("compare", {"spec": sales, "since": "L-0862", "ctx": late}), ("expired", {"cert": cert, "ctx": late}), ("open", {"spec": {"metric": "nope"}, "ctx": late})]
     cases += [[{"op": op, "args": args}, None] for op, args in ops]

@@ -7,7 +7,7 @@ import json
 import sqlite3
 from pathlib import Path
 
-from . import agent, evals, guard, insights, live, report, warehouse, web
+from . import agent, explain, evals, guard, insights, live, report, warehouse, web
 from . import semantic as S
 from .questions import QUESTIONS
 
@@ -139,6 +139,8 @@ def workbook():
             a = keep("ask", ctx=c, question=q["ask"])
             if a["kind"] == "answer" and a["spec"].get("compare"):
                 keep("trail", ctx=c, spec=a["spec"])
+            if a["kind"] == "answer" and a["spec"]["metric"] in explain.GOALS:
+                keep("target", ctx=c, spec=a["spec"], response=0)
         for x in signals:
             if keep("open", ctx=c, spec=x["spec"])["kind"] == "answer":
                 keep("trail", ctx=c, spec=x["spec"])
