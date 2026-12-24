@@ -35,6 +35,13 @@
     return m[3] ? +m[3] + " " + mon + " " + m[1] : mon + " " + m[1];
   }
 
+  /* ---------- small marks: icons, pills, people */
+  const ic = (n) => '<svg class="i" aria-hidden="true"><use href="#i-' + n + '"/></svg>';
+  const tag = (text, kind, icon) => '<span class="badge ' + (kind || "") + '">' + (icon ? ic(icon) : "") + esc(text) + "</span>";
+  const chg = (c, unit, metric) => c == null ? "" : tag(delta(c, unit), !c ? "" : adverse(c, metric) ? "bad" : "good", !c ? "" : c > 0 ? "arrow-up-right" : "arrow-down-right");
+  const chip = (text, icon) => '<h2 class="chip"><span class="ico">' + ic(icon) + "</span>" + esc(text) + "</h2>";
+  const face = (id, small) => '<span class="avatar' + (small ? " xs" : "") + '" aria-hidden="true">' + esc(person(id).name.split(" ").map((w) => w[0]).slice(0, 2).join("")) + "</span>";
+
   /* ---------- asking the engine */
   function ctx(extra) {
     const c = { role: me().data };
@@ -58,9 +65,10 @@
     toastTimer = setTimeout(clearToast, back ? 8000 : 4000);
   }
   function log(action, target) { S.log.unshift({ who: S.me, action, target }); S.log.length = Math.min(S.log.length, 50); save(); }
-  const waiting = (what) => '<div class="wait"><span>' + esc(what || "Working it out") + "</span><i></i>" + (Engine.state() === "ready" ? "" : '<span class="small">The first live question loads Python into this page. It takes a few seconds.</span>') + "</div>";
-  const failed = () => '<div class="fail"><b>This needs the engine, and it didn\'t load.</b><span>It comes from cdn.jsdelivr.net. Check the connection, then try again.</span><button class="btn main" data-do="again">Try again</button></div>';
-  const denied = (what, who) => '<div class="fail"><b>' + esc(what) + "</b>" + who.map((id) => '<button class="btn" data-do="be" data-v="' + id + '">Open as ' + esc(person(id).name) + "</button>").join("") + "</div>";
+  const waiting = (what) => '<div class="state wait"><i></i><b>' + esc(what || "Working it out") + "</b>" + (Engine.state() === "ready" ? "" : "<p>The first live question loads Python into this page. It takes a few seconds.</p>") + "</div>";
+  const state = (icon, title, text, more, kind) => '<div class="state"><span class="coin ' + (kind || "soft") + '">' + ic(icon) + "</span><h2>" + esc(title) + "</h2>" + (text ? "<p>" + esc(text) + "</p>" : "") + (more ? '<div class="row">' + more + "</div>" : "") + "</div>";
+  const failed = () => state("triangle-alert", "The engine didn't load", "It comes from cdn.jsdelivr.net. Check the connection, then try again.", '<button class="btn main-b" data-do="again">' + ic("refresh-cw") + "Try again</button>", "bad");
+  const denied = (what, who) => '<section class="card">' + state("lock", what, "", who.map((id) => '<button class="btn" data-do="be" data-v="' + id + '">' + face(id, 1) + "Open as " + esc(person(id).name) + "</button>").join("")) + "</section>";
   const pressed = (on) => ' aria-pressed="' + !!on + '"';
   const seg = (label, items, now, act) => '<div class="seg" role="group" aria-label="' + esc(label) + '">' + items.map(([v, t]) => '<button data-do="' + act + '" data-v="' + esc(v) + '"' + pressed(v === now) + ">" + esc(t) + "</button>").join("") + "</div>";
   const link = (spec, more) => "#/ask?" + new URLSearchParams(Object.assign({ s: JSON.stringify(spec) }, more));
@@ -71,7 +79,7 @@
       const tag = x.do ? "button" : "div", a = at(Math.min(0, x.v || 0)), w = at(Math.max(0, x.v || 0)) - a;
       return "<" + tag + ' class="b' + (x.top ? " hit" : "") + '"' + (x.do ? ' data-do="' + x.do + '" data-v="' + esc(x.id) + '"' : "") + (x.tip ? ' data-tip="' + esc(x.tip) + '"' : "") + "><span>" + esc(x.name) + '</span><span class="t">' +
         (lo < 0 ? '<s style="left:' + at(0) + '%"></s>' : "") + '<i class="' + ((x.v || 0) < 0 ? "neg" : "") + '" style="left:' + a + "%;width:" + Math.max(w, 0.3) + '%"></i>' + (x.was != null ? '<u style="left:' + at(x.was) + '%"></u>' : "") + '</span><span class="r">' + esc(x.text || num(x.v, unit)) + "</span></" + tag + ">";
-    }).join("") + "</div>" + (opt && opt.key ? '<p class="key"><span><u></u>' + esc(opt.key) + "</span></p>" : "");
+    }).join("") + "</div>" + (opt && opt.key ? '<div class="key"><span><u></u>' + esc(opt.key) + "</span></div>" : "");
   }
 
   /* ---------- line charts are drawn after the page, at the width they get */
@@ -84,30 +92,54 @@
   }
   const short = (v, unit) => unit === "pct" ? +v.toFixed(1) + "%" : (unit === "money" ? "$" : "") + (Math.abs(v) >= 1000 ? +(v / 1000).toFixed(1) + "k" : +v.toFixed(1));
   function draw(el) {
-    const o = plots[+el.dataset.plot], W = Math.max(180, el.clientWidth), H = o.h || 260, L = o.small ? 36 : 48, R = 12, T = 12, b = 24;
+    const o = plots[+el.dataset.plot];
+    if (o.cols) return columns(el, o);
+    const W = Math.max(o.spark ? 40 : 180, el.clientWidth), H = o.h || 260, L = o.spark ? 3 : o.small ? 36 : 48, R = o.spark ? 5 : 12, T = o.spark ? 6 : 12, b = o.spark ? 2 : 24;
     const pts = o.points, more = o.more || [], all = pts.concat(more), known = all.flatMap((p) => [p.v, p.low, p.high, p.alt]).filter((v) => v != null);
     if (!known.length) { el.textContent = "Nothing to draw."; return; }
-    const lo0 = o.max != null ? 0 : Math.min(...known), hi0 = o.max != null ? o.max : Math.max(...known), tk = ticks(o.unit === "pct" && lo0 > 0 && o.max == null ? lo0 : Math.min(0, lo0), hi0), lo = tk[0], hi = tk[tk.length - 1];
+    const lo0 = o.max != null ? 0 : Math.min(...known), hi0 = o.max != null ? o.max : Math.max(...known), tk = ticks(o.unit === "pct" && lo0 > 0 && o.max == null ? lo0 : Math.min(0, lo0), hi0), lo = o.spark ? Math.min(...known) : tk[0], hi = o.spark ? Math.max(...known) : tk[tk.length - 1];
     const x = (i) => L + (W - L - R) * (all.length > 1 ? i / (all.length - 1) : 0.5), y = (v) => T + (H - T - b) * (1 - (v - lo) / (hi - lo || 1));
     const path = (list, k, off) => list.reduce((s, p, i) => p[k] == null ? s : s + (s ? "L" : "M") + x(i + off).toFixed(1) + " " + y(p[k]).toFixed(1), "");
-    let g = (o.small ? [tk[0], hi] : tk).map((v) => '<line class="g" x1="' + L + '" x2="' + (W - R) + '" y1="' + y(v) + '" y2="' + y(v) + '"/><text x="' + (L - 6) + '" y="' + (y(v) + 4) + '" text-anchor="end">' + short(v, o.unit) + "</text>").join("");
+    let g = o.spark ? "" : (o.small ? [tk[0], hi] : tk).map((v) => '<line class="g" x1="' + L + '" x2="' + (W - R) + '" y1="' + y(v) + '" y2="' + y(v) + '"/><text x="' + (L - 6) + '" y="' + (y(v) + 4) + '" text-anchor="end">' + short(v, o.unit) + "</text>").join("");
     const every = Math.ceil(all.length / Math.max(2, Math.floor((W - L) / 72)));
-    if (o.small) g += '<text x="' + L + '" y="' + (H - 6) + '">' + esc(all[0].name) + '</text><text x="' + (W - R) + '" y="' + (H - 6) + '" text-anchor="end">' + esc(all[all.length - 1].name) + "</text>";
-    else all.forEach((p, i) => { if ((all.length - 1 - i) % every === 0) g += '<text x="' + x(i) + '" y="' + (H - 6) + '" text-anchor="' + (i === all.length - 1 ? "end" : "middle") + '">' + esc(p.name) + "</text>"; });
+    if (o.spark) { /* a sparkline has no axes */ }
+    else if (o.small) g += '<text x="' + L + '" y="' + (H - 6) + '">' + esc(all[0].name) + '</text><text x="' + (W - R) + '" y="' + (H - 6) + '" text-anchor="end">' + esc(all[all.length - 1].name) + "</text>";
+    else all.forEach((p, i) => { if ((all.length - 1 - i) % every === 0) g += '<text x="' + x(i) + '" y="' + (H - 6) + '" text-anchor="' + (i === all.length - 1 ? "end" : i ? "middle" : "start") + '">' + esc(p.name) + "</text>"; });
     if (more.length) {
       const from = [Object.assign({}, pts[pts.length - 1], { low: pts[pts.length - 1].v, high: pts[pts.length - 1].v, alt: pts[pts.length - 1].v })].concat(more), off = pts.length - 1;
       g += '<path class="band" d="' + path(from, "high", off) + from.map((p, i) => i).reverse().map((i) => "L" + x(i + off).toFixed(1) + " " + y(from[i].low).toFixed(1)).join("") + 'Z"/><path class="p" d="' + path(from, "v", off) + '"/>';
     }
+    const known1 = pts.map((p, i) => p.v == null ? -1 : i).filter((i) => i >= 0);
+    if (known1.length === pts.length && pts.length > 1) g += '<path class="area" d="' + path(pts, "v", 0) + "L" + x(pts.length - 1).toFixed(1) + " " + (H - b) + "L" + x(0).toFixed(1) + " " + (H - b) + 'Z"/>';
     g += '<path class="l" d="' + path(pts, "v", 0) + '"/>';
+    if (known1.length && (o.spark || pts.length === 1)) { const i = known1[known1.length - 1]; g += '<circle class="pt" r="' + (o.spark ? 3 : 5) + '" cx="' + x(i) + '" cy="' + y(pts[i].v) + '"/>'; }
     el.innerHTML = '<svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' + esc(o.label) + '">' + g + '<g class="hover"></g></svg>';
     el.onpointermove = (e) => {
       const r = el.getBoundingClientRect(), i = Math.max(0, Math.min(all.length - 1, Math.round((e.clientX - r.left - L) / (W - L - R) * (all.length - 1)))), p = all[i];
       if (p.v == null) return;
-      $(".hover", el).innerHTML = '<line class="cross" x1="' + x(i) + '" x2="' + x(i) + '" y1="' + T + '" y2="' + (H - b) + '"/><circle class="dot" r="5" cx="' + x(i) + '" cy="' + y(p.v) + '"/>';
+      $(".hover", el).innerHTML = '<line class="cross" x1="' + x(i) + '" x2="' + x(i) + '" y1="' + T + '" y2="' + (H - b) + '"/><circle class="pt" r="5" cx="' + x(i) + '" cy="' + y(p.v) + '"/>';
       tip(p.name + ": " + num(p.v, o.unit) + (p.low != null ? ", likely " + num(p.low, o.unit) + " to " + num(p.high, o.unit) : ""), e.clientX, e.clientY);
     };
     el.onpointerleave = () => { $(".hover", el).innerHTML = ""; tip(); };
   }
+  /* A few segments side by side, with the period before next to each. Falls back to bars where the names wouldn't fit. */
+  function columns(el, o) {
+    const n = o.cols.length, W = Math.max(180, el.clientWidth), H = 280, L = 48, R = 4, T = 26, b = 28, band = (W - L - R) / n, two = o.cols.some((c) => c.was != null);
+    if (Math.max(...o.cols.map((c) => c.name.length)) * 6.8 > band - 10 || band < 76) { el.innerHTML = bars(o.cols, o.unit, two ? { key: o.key[1] } : null); return; }
+    const tk = ticks(0, Math.max(...o.cols.flatMap((c) => [c.v || 0, c.was || 0]), 1e-9)), hi = tk[tk.length - 1], y = (v) => T + (H - T - b) * (1 - v / hi), bw = Math.min(58, band * (two ? 0.34 : 0.5));
+    const bar = (x, v, cls) => { const h = Math.max(2, H - b - y(v)), r = Math.min(9, h, bw / 2), top = H - b - h; return '<path class="' + cls + '" d="M' + x.toFixed(1) + " " + (H - b) + "V" + (top + r).toFixed(1) + "q0-" + r + " " + r + "-" + r + "h" + (bw - 2 * r).toFixed(1) + "q" + r + " 0 " + r + " " + r + "V" + (H - b) + 'Z"/>'; };
+    let g = tk.map((v) => '<line class="g" x1="' + L + '" x2="' + (W - R) + '" y1="' + y(v) + '" y2="' + y(v) + '"/><text x="' + (L - 8) + '" y="' + (y(v) + 4) + '" text-anchor="end">' + short(v, o.unit) + "</text>").join("");
+    o.cols.forEach((c, i) => {
+      const mid = L + band * (i + 0.5), x = two ? mid + 3 : mid - bw / 2;
+      if (two && c.was != null) g += bar(mid - bw - 3, c.was, "was");
+      if (c.v != null) g += bar(x, c.v, "now" + (c.top ? " on" : "")) + '<text class="v" x="' + (x + bw / 2) + '" y="' + (y(c.v) - 8) + '" text-anchor="middle">' + num(c.v, o.unit) + "</text>";
+      g += '<text class="n" x="' + mid + '" y="' + (H - 6) + '" text-anchor="middle">' + esc(c.name) + "</text>";
+    });
+    el.innerHTML = '<svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' + esc(o.label) + '">' + g + "</svg>" + (two ? '<div class="key"><span><em class="on"></em>' + esc(o.key[0]) + "</span><span><em></em>" + esc(o.key[1]) + "</span></div>" : "");
+    el.onpointermove = (e) => { const i = Math.floor((e.clientX - el.getBoundingClientRect().left - L) / band), c = o.cols[i]; tip(c && (c.tip || c.name + ": " + num(c.v, o.unit)), e.clientX, e.clientY); };
+    el.onpointerleave = () => tip();
+  }
+  const spark = (points, unit, label, h) => '<div class="fig" data-plot="' + (plots.push({ spark: 1, h: h || 44, points: points.map(([m, v]) => ({ name: when(m), v })), unit, label }) - 1) + '"></div>';
   const drawAll = () => document.querySelectorAll("[data-plot]").forEach(draw);
   function tip(text, x, y) {
     const t = $("#tip");
@@ -133,7 +165,7 @@
     else if (!keepSlots) A.q = null;
     Object.assign(A, { a: null, spec, path: null, trail: null, tree: null, by: null, what: null, sc: null, fc: null, cell: null, all: false, error: false });
     A.lens = p.get("lens") || (p.get("why") ? "why" : "result");
-    $("#q").value = A.q || "";
+    $("#q").value = view.p.toString() ? A.q || "" : "";
     if (!can("ask")) return;
     const op = spec ? "open" : "ask", args = spec ? Object.assign({ spec }, keepSlots ? { slots: keepSlots } : {}) : { question: A.q };
     if (!Engine.saved(op, Object.assign({ ctx: ctx() }, args))) render();
@@ -188,138 +220,170 @@
   }
   function adds(a) {
     const s = a.spec, out = [];
-    if (s.by.length < 2) out.push(["add.by", s.by.length ? "Split again" : "Split"]);
-    out.push(["add.where", "Narrow"]);
-    if (!s.compare) out.push(["add.compare", "Compare"]);
-    return '<div class="add">' + out.map(([v, t]) => '<button class="lnk small" data-do="tok" data-v="' + v + '" aria-haspopup="menu">' + t + "</button>").join("") + "</div>";
+    if (s.by.length < 2) out.push(["add.by", s.by.length ? "Split again" : "Split", "split"]);
+    out.push(["add.where", "Narrow", "filter"]);
+    if (!s.compare) out.push(["add.compare", "Compare", "git-compare-arrows"]);
+    return '<div class="add">' + out.map(([v, t, i]) => '<button data-do="tok" data-v="' + v + '" aria-haspopup="menu">' + ic(i) + t + "</button>").join("") + "</div>";
+  }
+
+  /* ---------- last month at a glance, above the question the page opens with */
+  const H = { k: null, m: null, t: null, off: false };
+  const atHome = () => view.name === "ask" && !view.p.get("q") && !view.p.get("s");
+  async function home() {
+    const k = Engine.text(ctx());
+    if (H.k === k || !can("ask")) return;
+    H.off = false;
+    try {
+      const [m, t] = await Promise.all([call("metrics", {}), call("trends", {})]);
+      if (Engine.text(ctx()) !== k) return;
+      Object.assign(H, { k, m, t });
+    } catch (e) { H.off = true; }
+    if (atHome()) render();
+  }
+  function kpis() {
+    if (H.off) return "";
+    const ids = ["revenue"].concat(me().data === "finance" ? ["margin"] : [], ["orders"], me().data === "finance" ? [] : ["aov"], ["return_rate"]), ok = H.k === Engine.text(ctx());
+    return '<div class="grid g4">' + ids.map((id) => {
+      const x = ok && H.m.items.find((i) => i.id === id);
+      if (!x) return '<div class="card kpi"><span class="label">' + esc(METRIC[id].name) + '</span><span class="skel" style="width:60%;height:28px;margin:6px 0"></span><span class="skel" style="height:34px"></span></div>';
+      return '<a class="card kpi" href="' + esc(link({ metric: id, by: ["month"], where: {}, not: {}, period: { rel: "months", n: 12 } })) + '"><span class="label"><span class="grow">' + esc(x.name) + '</span><span class="small">' + esc(when(B.last.slice(0, 7))) + '</span></span><span class="line"><span class="value">' + num(x.value, x.unit) + "</span>" + chg(x.change, x.unit, id) + "</span>" + spark(H.t.items[id].slice(-13), x.unit, x.name + " by month", 36) + "</a>";
+    }).join("") + "</div>";
   }
 
   const LENS = [["result", "Result"], ["why", "Why"], ["whatif", "What if"], ["forecast", "Forecast"], ["sql", "SQL"]];
+  const card = (html) => '<section class="card">' + html + "</section>";
   function askView() {
-    if (!can("ask")) return "<h1>" + esc(A.q || "Ask") + '</h1><div class="sec">' + denied("Admins run the service and can't query data.", ["marco", "dana"]) + "</div>";
-    if (A.error) return "<h1>" + esc(A.q || "Your analysis") + '</h1><div class="sec">' + failed() + "</div>";
-    const a = A.a;
-    if (!a) return "<h1>" + esc(A.q || "Your analysis") + "</h1>" + waiting();
-    if (a.kind === "answer") return '<div class="cols"><article>' + answer(a) + "</article>" + side(a) + "</div>";
-    let body;
-    if (a.kind === "refused") {
-      body = '<p class="answer">Not available to ' + esc(me().name) + '.</p><p class="note soft">The query ' + esc(a.why) + ".</p>" + (/unit_cost/.test(a.why) ? '<p class="row" style="margin-top:16px"><button class="btn" data-do="be" data-v="marco">Open as Marco Bell</button></p>' : "");
-    } else if (a.kind === "clarify") {
-      body = '<p class="answer">Which figure do you mean?</p><div style="max-width:560px;margin-top:16px">' + a.options.map((o) => '<button class="pick" data-do="spec" data-v="' + esc(JSON.stringify(o.spec)) + '"><i></i><span>' + esc(o.name) + "</span><b>" + num(o.value, o.unit) + '</b><small class="' + (adverse(o.change, o.spec.metric) ? "bad" : "") + '">' + delta(o.change, o.unit) + " on the month before</small></button>").join("") + "</div>";
-    } else {
-      body = '<p class="answer">' + (a.kind === "invalid" ? "This link doesn't match anything in the warehouse." : "No metric matches that question.") + '</p><p class="note soft">' + (a.kind === "invalid" ? esc(a.why) + "." : "Try naming a figure, such as revenue, margin, orders, returns or discount.") + "</p>";
-    }
-    return '<div class="cols"><article><h1>' + esc(A.q || "Your analysis") + "</h1>" + body + "</article>" + side(a) + "</div>";
+    if (!can("ask")) return denied("Admins run the service and can't query data", ["marco", "dana"]);
+    return (atHome() ? kpis() : "") + body();
+  }
+  function body() {
+    const a = A.a, title = '<h1 class="said">' + esc(A.q || "Your analysis") + "</h1>";
+    if (A.error) return card(title + failed());
+    if (!a) return card(title + waiting());
+    let h;
+    if (a.kind === "answer") h = answer(a);
+    else if (a.kind === "refused") h = title + state("lock", "Not available to " + me().name, "The query " + a.why + ".", /unit_cost/.test(a.why) ? '<button class="btn" data-do="be" data-v="marco">' + face("marco", 1) + "Open as Marco Bell</button>" : "", "bad");
+    else if (a.kind === "clarify") h = title + '<p class="muted" style="margin:6px 0 16px">Which figure do you mean?</p><div class="grid g3 tight">' + a.options.map((o) => '<button class="opt" data-do="spec" data-v="' + esc(JSON.stringify(o.spec)) + '"><span class="label">' + esc(o.name) + '</span><span class="value">' + num(o.value, o.unit) + '</span><span class="row">' + chg(o.change, o.unit, o.spec.metric) + '<span class="small muted">on the month before</span></span></button>').join("") + "</div>";
+    else h = title + (a.kind === "invalid" ? state("link", "This link doesn't match anything in the warehouse", a.why ? a.why[0].toUpperCase() + a.why.slice(1) + "." : "") : state("search", "No metric matches that question", "Try naming a figure, such as revenue, margin, orders, returns or discount."));
+    const more = side(a);
+    return more ? '<div class="grid g-side">' + card(h) + more + "</div>" : card(h);
   }
 
   function answer(a) {
     const saved = S.board.find((b) => same(b.spec, a.spec) && (b.owner === S.me || b.shared));
     let h = said(a) + adds(a);
-    if (a.unused && a.unused.length) h += '<p class="note"><b>Not used:</b> ' + esc(a.unused.join(", ")) + "." + (a.draft && a.draft.ok ? ' <button class="lnk" data-do="lens" data-v="sql">A sample query covers it</button>' : "") + "</p>";
-    h += '<p class="answer"><b>' + (a.empty ? "" : num(a.total, a.unit)) + "</b>" + esc(a.summary) + "</p>";
-    if (A.trail && A.trail.kind === "tree" && A.trail.steps && A.trail.steps.length && A.lens === "result") h += '<p class="note">' + esc(A.trail.text) + ' <button class="lnk" data-do="lens" data-v="why">See why</button></p>';
-    if (a.scope) h += '<p class="note soft">' + esc(a.scope) + " only. " + esc(me().name) + " reads one region.</p>";
-    h += '<div class="lens">' + seg("View", LENS, A.lens, "lens") + '<div class="row">' + (saved ? '<a class="btn" href="#/board">On the board</a>' : '<button class="btn" data-do="keep">Save to board</button>') + '<button class="btn" data-do="share">Copy link</button><button class="btn" data-do="csv">CSV</button></div></div>';
-    return h + ({ result, why, whatif, forecast, sql }[A.lens] || result)(a);
+    h += '<div class="big">' + (a.empty ? "" : "<b>" + num(a.total, a.unit) + "</b>" + chg(a.change, a.unit, a.spec.metric)) + "<p>" + esc(a.summary) + "</p></div>";
+    let told = "";
+    if (A.trail && A.trail.kind === "tree" && A.trail.steps && A.trail.steps.length && A.lens === "result") told = '<div class="tell"><span class="coin s">' + ic("trending-up") + "</span><p>" + esc(A.trail.text) + '</p><button class="btn sm" data-do="lens" data-v="why">See why</button></div>';
+    if (a.unused && a.unused.length) h += '<div class="tell plain"><span class="coin s warn">' + ic("triangle-alert") + "</span><p><b>Not used:</b> " + esc(a.unused.join(", ")) + ".</p>" + (a.draft && a.draft.ok ? '<button class="btn sm" data-do="lens" data-v="sql">A sample query covers it</button>' : "") + "</div>";
+    if (a.scope) h += '<div class="tell plain"><span class="coin s soft">' + ic("lock") + "</span><p>" + esc(a.scope) + " only. " + esc(me().name) + " reads one region.</p></div>";
+    h += '<div class="lens">' + seg("View", LENS, A.lens, "lens") + '<div class="row">' + (saved ? '<a class="btn sm" href="#/board">' + ic("check") + "On the board</a>" : '<button class="btn sm" data-do="keep">' + ic("bookmark") + "Save to board</button>") + '<button class="btn sm icon" data-do="share" aria-label="Copy link" data-tip="Copy link">' + ic("link") + '</button><button class="btn sm icon" data-do="csv" aria-label="Download CSV" data-tip="Download CSV">' + ic("download") + "</button></div></div>";
+    return h + '<div class="sub">' + ({ why, whatif, forecast, sql }[A.lens] ? { why, whatif, forecast, sql }[A.lens](a) : result(a, told)) + "</div>";
   }
 
   const heads = (a) => a.columns.map((c, i) => i < a.spec.by.length ? c[0].toUpperCase() + c.slice(1) : c === "previous" ? a.previous[2] : c === "change" ? "Change" : a.previous ? a.period[2] : METRIC[c].name);
   const cellText = (a, row, i) => i < a.spec.by.length ? when(row[i]) : a.columns[i] === "change" ? delta(row[i], a.unit) : num(row[i], a.unit);
 
-  function result(a) {
-    if (a.empty) return "";
+  function result(a, told) {
+    if (a.empty) return told;
     const n = a.spec.by.length, rows = a.rows;
     let h = "";
     if (a.chart === "line") h += plot({ points: rows.map((r) => ({ name: when(r[0]), v: r[1] })), unit: a.unit, label: heads(a)[1] + " by " + a.columns[0] });
     else if (a.chart === "lines") {
       const names = [...new Set(rows.map((r) => r[1]))].slice(0, 12), times = [...new Set(rows.map((r) => r[0]))], max = Math.max(...rows.map((r) => r[2] || 0)), get = new Map(rows.map((r) => [r[0] + "|" + r[1], r[2]]));
-      h += '<div class="multi">' + names.map((nm) => "<div><h3>" + esc(nm) + "</h3>" + plot({ small: 1, h: 120, max, points: times.map((t) => ({ name: when(t), v: get.has(t + "|" + nm) ? get.get(t + "|" + nm) : null })), unit: a.unit, label: nm }) + "</div>").join("") + "</div>";
+      h += '<div class="multi">' + names.map((nm) => '<div class="well"><h3>' + esc(nm) + "</h3>" + plot({ small: 1, h: 120, max, points: times.map((t) => ({ name: when(t), v: get.has(t + "|" + nm) ? get.get(t + "|" + nm) : null })), unit: a.unit, label: nm }) + "</div>").join("") + "</div>";
     } else if (a.chart === "bar") {
-      const hasPrev = !!a.previous;
-      h += bars(rows.map((r, i) => ({ name: r[0], v: r[n], was: hasPrev ? r[n + 1] : null, top: i === 0 && rows.length > 1, tip: hasPrev ? r[0] + ": " + num(r[n], a.unit) + ", was " + num(r[n + 1], a.unit) : null })), a.unit, hasPrev ? { key: a.previous[2] } : null);
+      const hasPrev = !!a.previous, items = rows.map((r, i) => ({ name: r[0], v: r[n], was: hasPrev ? r[n + 1] : null, top: i === 0 && rows.length > 1, tip: hasPrev ? r[0] + ": " + num(r[n], a.unit) + ", was " + num(r[n + 1], a.unit) : null }));
+      if (rows.length > 1 && rows.length <= 6 && items.every((x) => (x.v || 0) >= 0 && (x.was || 0) >= 0)) h += '<div class="fig" data-plot="' + (plots.push({ cols: items, unit: a.unit, key: hasPrev ? [a.period[2], a.previous[2]] : null, label: heads(a)[n] + " by " + a.columns[0] }) - 1) + '"></div>';
+      else h += "<div>" + bars(items, a.unit, hasPrev ? { key: a.previous[2] } : null) + "</div>";
     }
-    return h + grid(a);
+    return h + told + grid(a);
   }
 
   function grid(a) {
-    const cols = heads(a), n = a.spec.by.length, shown = A.all ? a.rows : a.rows.slice(0, 30), L = (i) => String.fromCharCode(65 + i), at = A.cell || [0, Math.min(n, cols.length - 1)];
-    let h = '<div class="scroll" tabindex="-1"><table class="sheet" aria-label="Rows"><thead><tr class="abc"><th class="n"></th>' + cols.map((c, i) => '<th scope="col" class="' + (at[1] === i ? "on" : "") + '">' + L(i) + '</th>').join("") + '</tr></thead><tbody><tr class="names"><th class="n">1</th>' + cols.map((c, i) => '<td class="' + (i >= n ? "r" : "") + '" tabindex="-1">' + esc(c) + "</td>").join("") + "</tr>";
-    h += shown.map((r, j) => '<tr><th class="n' + (at[0] === j ? " on" : "") + '">' + (j + 2) + "</th>" + r.map((v, i) => '<td data-cell="' + j + "," + i + '" tabindex="' + (at[0] === j && at[1] === i ? 0 : -1) + '" class="' + (i >= n ? "r" : "") + (a.columns[i] === "change" && adverse(v, a.spec.metric) ? " bad" : "") + '">' + esc(cellText(a, r, i)) + "</td>").join("") + "</tr>").join("");
-    h += '</tbody></table></div><div class="ref" id="ref">' + ref(a, at) + "</div>";
-    if (a.of > a.rows.length) h += '<p class="small soft">' + a.rows.length + " of " + a.of + " shown.</p>";
-    if (a.rows.length > shown.length) h += '<button class="lnk" data-do="all">Show all ' + a.rows.length + " rows</button>";
+    const cols = heads(a), n = a.spec.by.length, shown = A.all ? a.rows : a.rows.slice(0, 30), at = A.cell || [0, Math.min(n, cols.length - 1)];
+    let h = '<div class="inset"><div class="scroll" tabindex="-1"><table class="sheet" aria-label="Rows"><thead><tr>' + cols.map((c, i) => '<th scope="col" class="' + (i >= n ? "r" : "") + '">' + esc(c) + "</th>").join("") + "</tr></thead><tbody>";
+    h += shown.map((r, j) => "<tr>" + r.map((v, i) => '<td data-cell="' + j + "," + i + '" tabindex="' + (at[0] === j && at[1] === i ? 0 : -1) + '" class="' + (i >= n ? "r" : "") + '">' + (a.columns[i] === "change" ? v == null ? "" : tag(cellText(a, r, i), !v ? "" : adverse(v, a.spec.metric) ? "bad" : "good") : i === n ? "<b>" + esc(cellText(a, r, i)) + "</b>" : esc(cellText(a, r, i))) + "</td>").join("") + "</tr>").join("");
+    h += '</tbody></table></div><div class="ref" id="ref">' + ref(a, at) + "</div></div>";
+    if (a.rows.length > shown.length || a.of > a.rows.length) h += '<div class="row">' + (a.rows.length > shown.length ? '<button class="btn sm" data-do="all">Show all ' + a.rows.length + " rows</button>" : "") + (a.of > a.rows.length ? '<span class="small muted">' + a.rows.length + " of " + a.of + " kept by the top filter</span>" : "") + "</div>";
     return h;
   }
   function ref(a, [j, i]) {
     const r = a.rows[j], n = a.spec.by.length;
     if (!r) return "";
     const name = r.slice(0, n).map((v) => when(v)).join(", "), m = METRIC[a.spec.metric];
-    let t = "<b>" + String.fromCharCode(65 + i) + (j + 2) + "</b>";
-    if (i < n) t += "<span>" + esc(when(r[i])) + "</span>" + (B.members[a.columns[i]] && !a.spec.where[a.columns[i]] ? '<button class="lnk" data-do="only" data-d="' + a.columns[i] + '" data-v="' + esc(r[i]) + '">Only ' + esc(r[i]) + "</button>" : "");
-    else if (a.columns[i] === "change") t += "<span>" + esc(name + ": " + a.period[2] + " against " + a.previous[2]) + "</span>";
-    else t += "<span>" + esc((name ? name + ", " : "") + (a.columns[i] === "previous" ? a.previous[2] : a.period[2]) + ". " + m.says) + ".</span>";
-    return t;
+    if (i < n) return "<span>" + esc(when(r[i])) + "</span>" + (B.members[a.columns[i]] && !a.spec.where[a.columns[i]] ? '<button class="lnk" data-do="only" data-d="' + a.columns[i] + '" data-v="' + esc(r[i]) + '">Only ' + esc(r[i]) + "</button>" : "");
+    if (a.columns[i] === "change") return "<span>" + esc(name + ": " + a.period[2] + " against " + a.previous[2]) + "</span>";
+    return "<span>" + esc((name ? name + ", " : "") + (a.columns[i] === "previous" ? a.previous[2] : a.period[2]) + ". " + m.says) + ".</span>";
   }
 
   function why(a) {
     const t = A.tree, tr = A.trail;
     if (!t) return waiting();
-    if (t.kind === "refused") return '<p class="lead">The query ' + esc(t.why) + ".</p>";
-    if (t.kind !== "tree") return '<p class="lead">One of the two periods has no orders, so there is no change to explain.</p>';
+    if (t.kind === "refused") return state("lock", "Not available to " + me().name, "The query " + t.why + ".", "", "bad");
+    if (t.kind !== "tree") return state("search", "Nothing to explain", "One of the two periods has no orders.");
     const steps = tr && tr.steps || [], path = A.path;
-    let h = tr && tr.text ? '<p class="lead">' + esc(tr.text) + (tr.noise ? " " + (tr.noise.unusual ? "A usual month moves " : "That is ordinary: a usual month moves ") + Math.abs(tr.noise.usual).toFixed(1) + (tr.noise.unit === "points" ? " points" : "%") + "." : "") + "</p>" : "";
+    let h = tr && tr.text ? '<div class="tell"><span class="coin s">' + ic("trending-up") + "</span><p>" + esc(tr.text) + (tr.noise ? " " + (tr.noise.unusual ? "A usual month moves " : "That is ordinary: a usual month moves ") + Math.abs(tr.noise.usual).toFixed(1) + (tr.noise.unit === "points" ? " points" : "%") + "." : "") + "</p></div>" : "";
     const crumbs = path.length ? path : steps;
-    h += '<nav class="crumb" aria-label="Where you are"><button class="lnk" data-do="path" data-v="0"' + (path.length ? "" : " aria-current=true") + ">Everything</button>" + crumbs.map((p, i) => '<span aria-hidden="true">/</span><button class="lnk" data-do="path" data-v="' + (i + 1) + '"' + (path.length === i + 1 ? " aria-current=true" : "") + ">" + esc(p.is) + "</button>").join("") + "</nav>";
-    h += '<h2>' + num(t.was, t.unit) + " to " + num(t.now, t.unit) + '</h2><p class="soft" style="margin-bottom:16px">' + esc(t.periods[0]) + " to " + esc(t.periods[1]) + (path.length ? ". This part moved the total by " + part(t.at_top, t.unit) : "") + ".</p>";
+    h += '<div class="card-head" style="margin:0"><nav class="seg" aria-label="Where you are"><button data-do="path" data-v="0"' + (path.length ? "" : " aria-current=true") + ">Everything</button>" + crumbs.map((p, i) => '<button data-do="path" data-v="' + (i + 1) + '"' + (path.length === i + 1 ? " aria-current=true" : "") + ">" + esc(p.is) + "</button>").join("") + "</nav>";
+    if (t.splits.length) h += '<div class="end">' + seg("Split by", t.splits.map((x) => [x.dim, x.dim[0].toUpperCase() + x.dim.slice(1)]), (t.splits.find((x) => x.dim === A.by) || t.splits[0]).dim, "splitby") + "</div>";
+    h += '</div><div class="grid g-fit">' + stat(t.periods[0], fine(t.was, t.unit)) + stat(t.periods[1], fine(t.now, t.unit)) + stat(path.length ? "Moved the total by" : "Change", part(path.length ? t.at_top : t.change, t.unit)) + "</div>";
     if (t.splits.length) {
       const s = t.splits.find((x) => x.dim === A.by) || t.splits[0], down = t.change < 0;
       const top = s.parts.reduce((x, y) => (down ? y.total < x.total : y.total > x.total) ? y : x);
-      h += '<div class="row" style="margin-bottom:16px">' + seg("Split by", t.splits.map((x) => [x.dim, x.dim[0].toUpperCase() + x.dim.slice(1)]), s.dim, "splitby") + "</div>";
       h += bars(s.parts.map((p) => ({ id: p.is, name: p.is, v: p.total, top: p === top, text: part(p.total, t.unit), do: path.length < 3 ? "drill" : null, tip: p.is + ": " + num(p.was, t.unit) + " to " + num(p.now, t.unit) + (p.shift ? ". Own movement " + part(p.own, t.unit) + ", weight " + part(p.shift, t.unit) : "") })), t.unit);
     }
-    if (t.factors.length) h += '<h3 style="margin-bottom:8px">What it is made of</h3><div class="scroll"><table class="plain stack" style="max-width:720px"><thead><tr><th>Part</th><th class="r">Before</th><th class="r">After</th><th class="r">Moved the total by</th></tr></thead><tbody>' + t.factors.map((f) => "<tr><td>" + esc(f.is) + '</td><td class="r">' + num(f.was, f.unit) + '</td><td class="r">' + num(f.now, f.unit) + '</td><td class="r">' + part(f.total, t.unit) + "</td></tr>").join("") + "</tbody></table></div>";
+    if (t.factors.length) h += '<h3>What it is made of</h3><div class="inset"><table class="stack"><thead><tr><th>Part</th><th class="r">Before</th><th class="r">After</th><th class="r">Moved the total by</th></tr></thead><tbody>' + t.factors.map((f) => "<tr><td>" + esc(f.is) + '</td><td class="r">' + num(f.was, f.unit) + '</td><td class="r">' + num(f.now, f.unit) + '</td><td class="r">' + "<b>" + part(f.total, t.unit) + "</b></td></tr>").join("") + "</tbody></table></div>";
     return h;
   }
+  const fine = (v, unit) => unit === "pct" ? v.toFixed(2) + "%" : num(v, unit);        // the parts add up at two decimals, so the ends are shown that way too
   const part = (v, unit) => (v > 0 ? "+" : v < 0 ? "-" : "") + (unit === "pct" ? Math.abs(v).toFixed(2) + " pts" : num(Math.abs(v), unit));
+
+  const stat = (label, value, more) => '<div class="well"><span class="label">' + esc(label) + '</span><div class="value">' + value + "</div>" + (more || "") + "</div>";
 
   function whatif() {
     const w = A.what || firstWhat(), r = A.sc;
     const opts = (list, now) => list.map(([v, t]) => '<option value="' + esc(v) + '"' + (String(v) === String(now) ? " selected" : "") + ">" + esc(t) + "</option>").join("");
     const pick = (i, d, all, lv) => '<label class="f">' + d[0].toUpperCase() + d.slice(1) + '<select data-lever="' + i + '" data-k="' + d + '">' + opts([["", all]].concat(B.members[d].map((m) => [m, m])), (lv.where[d] || [""])[0]) + "</select></label>";
-    let h = w.levers.map((lv, i) => '<div class="form"><label class="f">Change<select data-lever="' + i + '" data-k="what">' + opts([["discount", "Discount, to"], ["volume", "Units sold, by"]].concat(!r || r.sees_cost !== false ? [["cost", "Unit cost, by"]] : []), lv.what) + '</select></label><label class="f">Percent<input type="number" data-lever="' + i + '" data-k="to" value="' + lv.to + '" min="' + (lv.what === "discount" ? 0 : -90) + '" max="' + (lv.what === "discount" ? 90 : 300) + '" step="1" style="width:88px"></label>' +
-      pick(i, "region", "Every region", lv) + pick(i, "category", "Every category", lv) + pick(i, "channel", "Every channel", lv) + (i ? '<button class="lnk" data-do="unlever" data-v="' + i + '">Remove</button>' : "") + "</div>").join("");
-    h += '<div class="form"><label class="f">Buyers react to price<select data-k="response">' + opts([[0, "Not at all"], [0.8, "A little"], [1.5, "Clearly"], [2.5, "Strongly"]], w.response) + "</select></label>" + (w.levers.length < 3 ? '<button class="btn" data-do="lever">Add a change</button>' : "") + "</div>";
+    let h = '<div class="well sub">' + w.levers.map((lv, i) => '<div class="form"><label class="f">Change<select data-lever="' + i + '" data-k="what">' + opts([["discount", "Discount, to"], ["volume", "Units sold, by"]].concat(!r || r.sees_cost !== false ? [["cost", "Unit cost, by"]] : []), lv.what) + '</select></label><label class="f">Percent<input type="number" data-lever="' + i + '" data-k="to" value="' + lv.to + '" min="' + (lv.what === "discount" ? 0 : -90) + '" max="' + (lv.what === "discount" ? 90 : 300) + '" step="1" style="width:96px"></label>' +
+      pick(i, "region", "Every region", lv) + pick(i, "category", "Every category", lv) + pick(i, "channel", "Every channel", lv) + (i ? '<button class="btn icon" data-do="unlever" data-v="' + i + '" aria-label="Remove this change">' + ic("x") + "</button>" : "") + "</div>").join("");
+    h += '<div class="form"><label class="f">Buyers react to price<select data-k="response">' + opts([[0, "Not at all"], [0.8, "A little"], [1.5, "Clearly"], [2.5, "Strongly"]], w.response) + "</select></label>" + (w.levers.length < 3 ? '<button class="btn" data-do="lever">' + ic("plus") + "Add a change</button>" : "") + "</div></div>";
     if (!r) return h + waiting();
-    if (r.kind === "invalid") return h + '<p class="bad" role="alert">' + esc(r.why[0].toUpperCase() + r.why.slice(1)) + ".</p>";
-    if (r.kind !== "scenario") return h + '<p class="lead">' + (r.why ? "The query " + esc(r.why) : "No orders match") + ".</p>";
+    if (r.kind === "invalid") return h + '<p class="lapse" role="alert">' + esc(r.why[0].toUpperCase() + r.why.slice(1)) + ".</p>";
+    if (r.kind !== "scenario") return h + state(r.why ? "lock" : "search", r.why ? "Not available to " + me().name : "No orders match", r.why ? "The query " + r.why + "." : "");
     const L = [["revenue", "Net revenue", "money"], ["profit", "Gross profit", "money"], ["margin", "Gross margin", "pct"], ["discount", "Average discount", "pct"], ["units", "Units sold", "count"]].filter(([k]) => r.now[k] != null);
-    h += '<div class="scroll"><table class="plain" style="max-width:720px"><thead><tr><th>' + esc(r.period) + '</th><th class="r">As it was</th><th class="r">What if</th><th class="r">Difference</th></tr></thead><tbody>' + L.map(([k, t, u]) => "<tr><td>" + t + '</td><td class="r">' + num(r.was[k], u) + '</td><td class="r"><b>' + num(r.now[k], u) + '</b></td><td class="r">' + part(u === "pct" ? +(r.now[k] - r.was[k]).toFixed(1) : r.now[k] - r.was[k], u) + "</td></tr>").join("") + "</tbody></table></div>";
-    if (r.loses_on_each) h += '<p class="note">At that price every unit loses money, so no volume makes up for it.</p>';
-    else if (r.break_even != null && w.levers[0].what === "discount") h += '<p class="note">' + (r.break_even > 0 ? "It would take " + Math.round(r.break_even) + "% more units of what changed to earn the same profit as before." : "Profit would be the same even with " + Math.round(-r.break_even) + "% fewer units of what changed.") + "</p>";
+    h += '<h3>' + esc(r.period) + '</h3><div class="grid g-fit">' + L.map(([k, t, u]) => {
+      const d = u === "pct" ? +(r.now[k] - r.was[k]).toFixed(1) : r.now[k] - r.was[k];
+      return stat(t, num(r.now[k], u), '<div class="row small muted">' + tag(part(d, u) || "No change", !d ? "" : adverse(d, k) ? "bad" : "good") + "was " + num(r.was[k], u) + "</div>");
+    }).join("") + "</div>";
+    if (r.loses_on_each) h += tell("At that price every unit loses money, so no volume makes up for it.");
+    else if (r.break_even != null && w.levers[0].what === "discount") h += tell(r.break_even > 0 ? "It would take " + Math.round(r.break_even) + "% more units of what changed to earn the same profit as before." : "Profit would be the same even with " + Math.round(-r.break_even) + "% fewer units of what changed.");
     return h;
   }
+
+  const tell = (text) => '<div class="tell plain"><span class="coin s soft">' + ic("trending-up") + "</span><p>" + esc(text) + "</p></div>";
 
   function forecast(a) {
     const f = A.fc;
     if (!f) return waiting();
-    if (f.kind !== "forecast") return '<p class="lead">' + esc(f.kind === "refused" ? "The query " + f.why + "." : f.why) + "</p>" + (METRIC[a.spec.metric].unit === "pct" ? '<div class="row">' + ["revenue", "profit"].filter((m) => m !== "profit" || !/margin/.test(a.spec.metric) || me().data === "finance").map((m) => '<button class="btn" data-do="metric" data-v="' + m + '">' + METRIC[m].name + "</button>").join("") + "</div>" : "");
+    if (f.kind !== "forecast") return state(f.kind === "refused" ? "lock" : "trending-up", f.kind === "refused" ? "Not available to " + me().name : "No forecast for this one", f.kind === "refused" ? "The query " + f.why + "." : f.why, METRIC[a.spec.metric].unit === "pct" ? ["revenue", "profit"].filter((m) => m !== "profit" || !/margin/.test(a.spec.metric) || me().data === "finance").map((m) => '<button class="btn" data-do="metric" data-v="' + m + '">' + METRIC[m].name + "</button>").join("") : "");
     let h = plot({ points: f.history.map(([k, v]) => ({ name: when(k), v })), more: f.months.map((m) => ({ name: when(m.month), v: m.value, low: m.low, high: m.high })), unit: f.unit, label: f.name + " by month, with a forecast" });
-    h += '<div class="scroll"><table class="plain" style="max-width:560px"><thead><tr><th>Month</th><th class="r">' + esc(f.name) + '</th><th class="r">Four times in five</th></tr></thead><tbody>' + f.months.map((m) => "<tr><td>" + when(m.month) + '</td><td class="r"><b>' + num(m.value, f.unit) + '</b></td><td class="r">' + num(m.low, f.unit) + " to " + num(m.high, f.unit) + "</td></tr>").join("") + "</tbody></table></div>";
-    return h + '<p class="note soft">Uses ' + esc(f.method) + ". Tested on " + f.tests + " past months, it was off by " + f.off + "% on average, and " + f.inside + " of them fell inside the range.</p>";
+    h += '<div class="grid g-fit">' + f.months.map((m) => stat(when(m.month), num(m.value, f.unit), '<span class="small muted">' + num(m.low, f.unit) + " to " + num(m.high, f.unit) + "</span>")).join("") + "</div>";
+    return h + tell("Uses " + f.method + ". Tested on " + f.tests + " past months, it was off by " + f.off + "% on average, and " + f.inside + " of them fell inside the range, which should hold four times in five.");
   }
 
   function sql(a) {
     const d = a.draft, q = D.questions.find((x) => A.q && x.ask.toLowerCase() === A.q.toLowerCase()), s = q && q.by_role[me().data];
-    let h = '<pre id="sqltext">' + esc(a.sql) + '</pre><div class="row" style="margin:8px 0 0"><a class="btn" href="#/access/sql?' + esc(new URLSearchParams({ sql: a.sql })) + '">Edit in SQL</a><button class="btn" data-do="copysql">Copy</button></div>';
+    let h = '<pre id="sqltext">' + esc(a.sql) + '</pre><div class="row"><a class="btn sm" href="#/access/sql?' + esc(new URLSearchParams({ sql: a.sql })) + '">' + ic("pencil") + 'Edit in SQL</a><button class="btn sm" data-do="copysql">' + ic("copy") + "Copy</button></div>";
     if (!d) return h;
-    h += '<section class="sec"><h2>Sample draft</h2>';
-    if (d.check) h += '<p class="note" style="margin-bottom:12px">' + (d.check.agrees ? "Its numbers match the metric." : "<b>It differs" + (d.check.where ? " for " + esc(d.check.where) : "") + ":</b> " + num(d.check.draft, d.check.unit) + " against " + num(d.check.metric, d.check.unit) + (d.check.why ? ", because " + esc(d.check.why) : "") + ".") + "</p>";
+    h += '<section class="well sub"><h2>Sample draft</h2>';
+    if (d.check) h += '<p>' + (d.check.agrees ? "Its numbers match the metric." : "<b>It differs" + (d.check.where ? " for " + esc(d.check.where) : "") + ":</b> " + num(d.check.draft, d.check.unit) + " against " + num(d.check.metric, d.check.unit) + (d.check.why ? ", because " + esc(d.check.why) : "") + ".") + "</p>";
     if (s && s.kind === "answer") {
-      h += '<p class="note" style="margin-bottom:12px">' + traced(s.answer, s.provenance) + "</p>";
-      if (s.draft && s.draft.rejected) h += '<p class="note" style="margin-bottom:12px"><b>Held back:</b> ' + esc(s.draft.text) + " It " + esc(s.draft.rejected) + ".</p>";
-      if (a.unused.length) h += '<div class="scroll" style="margin-bottom:12px"><table class="sheet"><tbody><tr class="names">' + s.result.columns.map((c) => "<td>" + esc(c.replace(/_/g, " ")) + "</td>").join("") + "</tr>" + s.result.rows.slice(0, 20).map((r) => "<tr>" + r.map((v) => typeof v === "number" ? '<td class="r">' + v.toLocaleString("en-US") + "</td>" : "<td>" + esc(when(v)) + "</td>").join("") + "</tr>").join("") + "</tbody></table></div>";
+      h += '<p>' + traced(s.answer, s.provenance) + "</p>";
+      if (s.draft && s.draft.rejected) h += '<p><b>Held back:</b> ' + esc(s.draft.text) + " It " + esc(s.draft.rejected) + ".</p>";
+      if (a.unused.length) h += '<div class="inset card flush"><div class="scroll"><table><thead><tr>' + s.result.columns.map((c, i) => "<th" + (typeof (s.result.rows[0] || [])[i] === "number" ? ' class="r"' : "") + ">" + esc(c.replace(/_/g, " ")) + "</th>").join("") + "</tr></thead><tbody>" + s.result.rows.slice(0, 20).map((r) => "<tr>" + r.map((v) => typeof v === "number" ? '<td class="r">' + v.toLocaleString("en-US") + "</td>" : "<td>" + esc(when(v)) + "</td>").join("") + "</tr>").join("") + "</tbody></table></div></div>";
     }
-    return h + (d.ok ? "" : '<p class="note" style="margin-bottom:12px">The guard refuses it for ' + esc(me().name) + ".</p>") + "<pre>" + esc(d.sql) + "</pre></section>";
+    return h + (d.ok ? "" : '<p>The guard refuses it for ' + esc(me().name) + ".</p>") + "<pre>" + esc(d.sql) + "</pre></section>";
   }
   function traced(text, marks) {
     let h = "", at = 0;
@@ -328,18 +392,15 @@
   }
 
   function side(a) {
-    let h = '<aside class="side" aria-label="More">';
-    const groups = [["metric", "What it could mean"], ["period", "When it could mean"]];
-    groups.forEach(([slot, title]) => {
+    let h = "";
+    const groups = [["metric", "What it could mean"], ["period", "When it could mean"]].map(([slot, title]) => {
       const rows = (a.readings || []).filter((r) => r.slot === slot);
-      if (rows.length < 2) return;
-      h += "<section><h2>" + title + '</h2><div role="radiogroup" aria-label="' + title + '">' + rows.map((r) => '<button class="pick" role="radio" aria-checked="' + r.used + '" data-do="read" data-k="' + slot + '" data-v="' + esc(JSON.stringify(r.pick)) + '"><i></i><span>' + esc(r.name) + "</span><b>" + (r.refused ? "hidden" : num(r.value, r.unit) || "none") + "</b>" + (r.says || r.change != null ? "<small>" + esc([r.says, r.change != null ? delta(r.change, r.unit) : ""].filter(Boolean).join(", ")) + "</small>" : "") + "</button>").join("") + "</div></section>";
-    });
+      return rows.length < 2 ? "" : '<div role="radiogroup" aria-label="' + title + '"><h3>' + title + "</h3>" + rows.map((r) => '<button class="pick" role="radio" aria-checked="' + r.used + '" data-do="read" data-k="' + slot + '" data-v="' + esc(JSON.stringify(r.pick)) + '"><i></i><span>' + esc(r.name) + "</span><b>" + (r.refused ? "hidden" : num(r.value, r.unit) || "none") + "</b>" + (r.says || r.change != null ? "<small>" + esc([r.says, r.change != null ? delta(r.change, r.unit) : ""].filter(Boolean).join(", ")) + "</small>" : "") + "</button>").join("") + "</div>";
+    }).join("");
+    if (groups) h += '<section class="card flush"><div class="card-head">' + chip("Other readings", "git-compare-arrows") + '</div><div class="picks">' + groups + "</div></section>";
     const scope = (D.policy.scope || {})[me().data], sig = S.load ? [] : B.signals.filter((x) => (!x.cost || me().data === "finance") && (!scope || x.region === scope));
-    if (sig.length) h += '<section><h2>Unusual</h2><ul class="list">' + sig.map((x) => '<li><button data-do="spec" data-l="why" data-v="' + esc(JSON.stringify(x.spec)) + '">' + esc(x.text.replace(" · ", ", ")) + "</button></li>").join("") + "</ul></section>";
-    const more = D.questions.filter((q) => q.ask !== A.q && !["Q-16", "Q-10", "Q-11", "Q-15"].includes(q.id)).slice(0, 14);
-    h += '<section><h2>Ask next</h2><ul class="list">' + pickSome(more, 6).map((q) => '<li><button data-do="q" data-v="' + esc(q.ask) + '">' + esc(q.ask) + "</button></li>").join("") + "</ul></section>";
-    return h + "</aside>";
+    if (sig.length) h += '<section class="card flush"><div class="card-head">' + chip("Needs a look", "triangle-alert") + '<span class="small muted end">' + sig.length + '</span></div><div class="list">' + sig.map((x) => '<button class="item" data-do="spec" data-l="why" data-v="' + esc(JSON.stringify(x.spec)) + '"><span class="grow">' + esc(x.text.replace(" · ", ", ")) + "</span>" + ic("arrow-right") + "</button>").join("") + "</div></section>";
+    return h && '<aside class="stackv" aria-label="More">' + h + "</aside>";
   }
   const pickSome = (list, n) => ["Q-05", "Q-07", "Q-17", "Q-09", "Q-14", "Q-12", "Q-02", "Q-03"].map((id) => list.find((q) => q.id === id)).filter(Boolean).slice(0, n);
 
@@ -355,7 +416,7 @@
     el.style.top = (r.bottom + el.offsetHeight + 8 > innerHeight && r.top > el.offsetHeight + 8 ? r.top - el.offsetHeight - 4 : Math.min(r.bottom + 4, innerHeight - el.offsetHeight - 8)) + "px";
     btn.setAttribute("aria-expanded", "true");
     pop = { btn, items };
-    ($("[aria-checked=true]", el) || $("button", el)).focus();
+    ($("[aria-checked=true]", el) || $("button", el)).focus({ preventScroll: true });
   }
   function close(back) {
     if (!pop) return;
@@ -431,6 +492,7 @@
       S.board.unshift(item); save(); render();
       toast("Saved to the board", () => { S.board = S.board.filter((x) => x.id !== item.id); });
     },
+    skip() { $("#sheet").focus(); $("#sheet").scrollIntoView(); },
     share() { copy(location.href.split("#")[0] + link(A.spec, Object.assign({ as: S.me }, A.lens === "result" ? {} : { lens: A.lens })), "Link copied. Whoever opens it sees what their role allows."); },
     copysql() { copy(A.a.sql, "SQL copied"); },
     csv() { const a = A.a; csv(heads(a), a.rows, a.sentence.map((p) => p.t).join("")); }
@@ -458,10 +520,10 @@
   }
 
   /* ---------- the frame */
-  const TABS = [["ask", "Ask"], ["board", "Board"], ["metrics", "Metrics"], ["access", "Access"], ["report", "Report"], ["admin", "Admin"]];
+  const TABS = [["ask", "Ask", "message-circle-question-mark"], ["board", "Board", "layout-grid"], ["metrics", "Metrics", "ruler"], ["access", "Access", "shield-check"], ["report", "Report", "file-chart-column"], ["admin", "Admin", "settings-2"]];
   const OLD = { pins: "board", review: "metrics", guard: "access/sql", evals: "admin/checks", governance: "admin/activity" };
   let view = { name: "ask", sub: "", p: new URLSearchParams() }, booted = false;
-  const U = { D, B, S: () => S, A, $, esc, num, delta, adverse, when, call, ctx, me, can, person, METRIC, DIM, bars, plot, seg, waiting, failed, denied, link, traced, toast, log, save, render: () => render(), route: () => route(), csv, ACT, view: () => view, part, same,
+  const U = { ic, tag, chg, chip, face, state, spark, stat, card, lapsed: 0, D, B, S: () => S, A, $, esc, num, delta, adverse, when, call, ctx, me, can, person, METRIC, DIM, bars, plot, seg, waiting, failed, denied, link, traced, toast, log, save, render: () => render(), route: () => route(), csv, ACT, view: () => view, part, same,
     reset() { const old = S; S = fresh(); save(); location.hash = "#/ask"; toast("The demo is back to its start", () => { S = old; }); } };
   const SHEET = window.Sheets(U);
 
@@ -484,8 +546,8 @@
     if (name === "ask" && /^Q-\d+/.test(p.get("q") || "")) { const q = D.questions.find((x) => x.id === p.get("q").split(",")[0]); p.set("q", q ? q.ask : FIRST); }
     const moved = view.name !== name || view.sub !== (sub || "");
     view = { name, sub: sub || "", p };
-    if (moved) $("#sheet").scrollTop = 0;
-    if (name === "ask") { ask(p); if (!A.a) render(); } else SHEET[name].open();
+    if (moved) scrollTo(0, 0);
+    if (name === "ask") { ask(p); if (atHome()) home(); if (!A.a) render(); } else SHEET[name].open();
   }
 
   let want = null;                                       // where the focus goes back to after a menu
@@ -493,14 +555,20 @@
     const act = document.activeElement, id = act && act.closest && act.closest("#sheet") && (act.id ? "#" + CSS.escape(act.id) : act.dataset.do ? '[data-do="' + act.dataset.do + '"]' + (act.dataset.v != null ? '[data-v="' + CSS.escape(act.dataset.v) + '"]' : "") : act.dataset.lever ? '[data-lever="' + act.dataset.lever + '"][data-k="' + act.dataset.k + '"]' : null);
     plots = [];
     tip();
-    $("#who").innerHTML = "<b>" + esc(me().name) + "</b><span>" + esc(me().title) + "</span>";
-    $("#tabs").innerHTML = TABS.map(([v, t]) => '<a href="#/' + v + '"' + (v === view.name ? ' aria-current="page"' : "") + ">" + t + "</a>").join("");
-    $("#sheet").innerHTML = view.name === "ask" ? askView() : '<div class="page">' + SHEET[view.name].html() + "</div>";
+    document.body.dataset.view = view.name;
+    $("#who").innerHTML = face(S.me) + "<span><b>" + esc(me().name) + "</b><small>" + esc(me().title) + "</small></span>" + ic("chevrons-up-down");
+    const counts = { metrics: S.changes.filter((c) => c.status === "proposed").length, board: U.lapsed };
+    $("#tabs").innerHTML = TABS.map(([v, t, i]) => '<a href="#/' + v + '"' + (v === view.name ? ' aria-current="page"' : "") + '><span class="ico">' + ic(i) + "</span>" + t + (counts[v] ? '<span class="count">' + counts[v] + "</span>" : "") + "</a>").join("");
+    $("#next").innerHTML = pickSome(D.questions.filter((q) => q.ask !== A.q), 6).map((q) => '<button type="button" data-do="q" data-v="' + esc(q.ask) + '">' + esc(q.ask) + "</button>").join("");
+    $("#askbox").hidden = !can("ask");
+    $("#sheet").innerHTML = view.name === "ask" ? askView() : SHEET[view.name].html();
     document.title = (view.name === "ask" ? A.q || "Ask" : TABS.find((t) => t[0] === view.name)[1]) + " | Quarry";
     document.querySelectorAll("#sheet .stack").forEach((t) => {      // on a phone each row is a list, so its values carry the column names
       const names = [...t.querySelectorAll("thead th")].map((x) => x.textContent);
       t.querySelectorAll("tbody tr").forEach((r) => [...r.children].forEach((c, i) => { if (i && names[i]) c.dataset.l = names[i]; }));
     });
+    document.querySelectorAll("#sheet .seg [aria-current], #sheet .seg [aria-pressed=true]").forEach((x) => { const s = x.parentNode; if (s.scrollWidth > s.clientWidth) s.scrollLeft = x.offsetLeft - s.offsetLeft - (s.clientWidth - x.offsetWidth) / 2; });
+    document.querySelectorAll("#sheet .scroll, #sheet pre").forEach((x) => { if (x.scrollWidth > x.clientWidth || x.scrollHeight > x.clientHeight) x.tabIndex = 0; });       // so the keyboard can scroll it
     drawAll();
     const el = $(id || want || "#none", $("#sheet"));
     if (el) { el.focus({ preventScroll: true }); if (!$(".wait")) want = null; }
@@ -515,15 +583,13 @@
     const cell = e.target.closest("[data-cell]");
     if (cell) return select(cell);
     const b = e.target.closest("[data-do]");
+    if (b && b.dataset.do === "skip") e.preventDefault();        // a plain #sheet link would be read as a page of its own
     if (b && !b.disabled) ACT[b.dataset.do](b);
   });
   function select(td) {
     A.cell = td.dataset.cell.split(",").map(Number);
-    document.querySelectorAll(".sheet .on").forEach((x) => x.classList.remove("on"));
     document.querySelectorAll('.sheet td[tabindex="0"]').forEach((x) => { x.tabIndex = -1; });
     td.tabIndex = 0;
-    td.parentNode.firstChild.classList.add("on");
-    td.closest("table").querySelector(".abc").children[A.cell[1] + 1].classList.add("on");
     $("#ref").innerHTML = ref(A.a, A.cell);
     td.focus();
   }
@@ -566,12 +632,12 @@
       const [r, c] = td.dataset.cell.split(",").map(Number), to = $('[data-cell="' + (r + move[0]) + "," + (c + move[1]) + '"]');
       e.preventDefault();
       if (to) { select(to); to.scrollIntoView({ block: "nearest", inline: "nearest" }); }
-    } else if (e.key === "/" && !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) { e.preventDefault(); $("#q").select(); }
+    } else if (e.key === "/" && !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) { e.preventDefault(); if (view.name !== "ask") location.hash = "#/ask"; setTimeout(() => $("#q").select()); }
   });
   const hint = (e) => { const t = e.target.closest && e.target.closest("[data-tip]"); if (t && t.dataset.tip) { const r = t.getBoundingClientRect(); tip(t.dataset.tip, e.type === "focusin" ? r.left : e.clientX, e.type === "focusin" ? r.top : e.clientY); } else if (!(e.target.closest && e.target.closest("[data-plot]"))) tip(); };
   document.addEventListener("pointermove", hint);
   document.addEventListener("focusin", hint);
-  $("#sheet").addEventListener("scroll", () => { close(); tip(); });
+  addEventListener("scroll", () => { close(); tip(); }, { passive: true });
   let resizing = 0;
   addEventListener("resize", () => { close(); clearTimeout(resizing); resizing = setTimeout(drawAll, 80); });
   addEventListener("hashchange", route);

@@ -4,7 +4,7 @@ Ask a sales warehouse in plain English. Quarry shows what the question was taken
 
 **[Open the demo](https://sibrahimpa1.github.io/data-question-agent/)**. Python and SQLite run in the page, so it uses this repository's own code, not a copy of its rules. The data is a made-up hardware distributor.
 
-![A question read as a sentence whose parts can be changed, the answer, the other things it could mean with their values, and a result grid](docs/screenshots/ask.png)
+![A question read as a sentence whose parts can be changed, the answer, a chart, and the other things it could mean with their values](docs/screenshots/ask.png)
 
 ## What it does
 
@@ -88,4 +88,4 @@ Python 3.9 or later. The core uses the standard library only. No API key is need
 
 ## License
 
-MIT, see [LICENSE](LICENSE). All data is synthetic.
+MIT, see [LICENSE](LICENSE). All data is synthetic. The page embeds DM Sans (SIL Open Font License, `web/fonts/`) and Lucide icons (ISC).

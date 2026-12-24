@@ -3,30 +3,38 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src HASHES https://cdn.jsdelivr.net 'wasm-unsafe-eval' blob:; worker-src blob:; connect-src https://cdn.jsdelivr.net; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src HASHES https://cdn.jsdelivr.net 'wasm-unsafe-eval' blob:; worker-src blob:; connect-src https://cdn.jsdelivr.net; style-src 'unsafe-inline'; font-src data:; img-src data:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%238c4720'/%3E%3Cpath d='M3 3h10v10H3zM3 8h10M8 3v10' fill='none' stroke='%23fff' stroke-width='1.5'/%3E%3C/svg%3E">
+<meta name="theme-color" content="#2a150c">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%239a3412'/%3E%3Cg transform='translate(5 5) scale(.92)' fill='none' stroke='%23fff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m14 13-8.381 8.38a1 1 0 0 1-3.001-3L11 9.999M15.973 4.027A13 13 0 0 0 5.902 2.373c-1.398.342-1.092 2.158.277 2.601a19.9 19.9 0 0 1 5.822 3.024M16.001 11.999a19.9 19.9 0 0 1 3.024 5.824c.444 1.369 2.26 1.676 2.603.278A13 13 0 0 0 20 8.069'/%3E%3C/g%3E%3C/svg%3E">
 <title>Quarry</title>
 <meta name="description" content="Ask a sales warehouse in plain English. See what the question was taken to mean, why the number moved, and what it would be otherwise.">
 <style>/*CSS*/</style>
 </head>
 <body>
-<a class="skip" href="#sheet">Skip to the sheet</a>
-<header class="bar">
-  <a class="name" href="#/ask">Quarry</a>
-  <form id="ask" role="search">
-    <label class="vh" for="q">Ask about sales, margin, returns</label>
-    <input id="q" type="text" maxlength="500" autocomplete="off" spellcheck="false" placeholder="Ask about sales, margin, returns">
-    <button type="submit" class="go">Ask</button>
-  </form>
+/*ICONS*/
+<a class="skip" href="#sheet" data-do="skip">Skip to content</a>
+<div class="app">
+<aside class="side">
+  <a class="logo" href="#/ask"><span class="mark"><svg class="i" aria-hidden="true"><use href="#i-pickaxe"/></svg></span><span>Quarry<small>Harbor Supply</small></span></a>
+  <nav id="tabs" class="nav" aria-label="Main"></nav>
+  <div class="side-foot">
+    <span id="engine" role="status"></span>
+    <a href="https://github.com/sibrahimpa1/data-question-agent">Demo data, source on GitHub</a>
+  </div>
   <button id="who" class="who" type="button" aria-haspopup="menu" aria-expanded="false"></button>
-</header>
-<main id="sheet" tabindex="-1"></main>
-<footer class="tabs">
-  <nav id="tabs" aria-label="Sheets"></nav>
-  <span id="engine" role="status"></span>
-  <a class="demo" href="https://github.com/sibrahimpa1/data-question-agent">Demo data, source on GitHub</a>
-</footer>
+</aside>
+<main class="main">
+  <section class="card hero askbox" id="askbox">
+    <form id="ask" role="search">
+      <label for="q">Ask the warehouse</label>
+      <div class="qbox"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><input id="q" type="text" maxlength="500" autocomplete="off" spellcheck="false" placeholder="Sales, margin, returns, discounts"><button type="submit" class="btn go">Ask<svg class="i" aria-hidden="true"><use href="#i-arrow-right"/></svg></button></div>
+    </form>
+    <div id="next" class="next"></div>
+  </section>
+  <div id="sheet" tabindex="-1"></div>
+</main>
+</div>
 <div id="pop" hidden></div>
 <div id="tip" hidden></div>
 <div id="toast" role="status" aria-live="polite"></div>

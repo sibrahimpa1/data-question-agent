@@ -110,6 +110,17 @@ def metrics(ctx):
     return {"kind": "metrics", "period": S.period_name(S.resolve(last, S.facts(ctx)["last"])), "statuses": S.facts(ctx)["statuses"], "items": out}
 
 
+def trends(ctx):
+    """Every metric month by month, as this role gets it. None where the role may not read it."""
+    out = {}
+    for k in S.METRICS:
+        try:
+            out[k] = [[m, None if v is None else round(v, 2)] for m, v in explain._series(S.check({"metric": k, "period": {"rel": "months", "n": 1}}, ctx), ctx)]
+        except PermissionError:
+            out[k] = None
+    return {"kind": "trends", "items": out}
+
+
 def _ask(ctx, a):
     out = reader.ask(a["question"], ctx)
     sql = live.sample(a["question"], ctx.role)
@@ -127,6 +138,7 @@ OPS = {
     "scenario": lambda ctx, a: explain.scenario(S.check(a["spec"], ctx), ctx, a["levers"], a.get("response", 0)),
     "forecast": lambda ctx, a: explain.forecast(S.check(a["spec"], ctx), ctx),
     "metrics": lambda ctx, a: metrics(ctx),
+    "trends": lambda ctx, a: trends(ctx),
     "impact": lambda ctx, a: live.impact(a["metric"], a["rules"], a.get("specs") or [], ctx),
     "proof": lambda ctx, a: {"kind": "proof", "title": S.title(S.check(a["spec"], ctx), ctx), "roles": live.proof(a["spec"], ctx)},
     "certify": lambda ctx, a: {"kind": "certificate", "cert": live.certify(a["spec"], ctx)},

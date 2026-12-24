@@ -145,6 +145,7 @@ def workbook():
         for b in board:
             keep("open", ctx=c, spec=b["spec"])
         keep("metrics", ctx=c)
+        keep("trends", ctx=c)
     keep("proof", ctx={"role": "finance"}, spec=board[0]["spec"])
     keep("proof", ctx={"role": "finance"}, spec=board[1]["spec"])
     f = S.facts(ctx)
@@ -265,7 +266,9 @@ def build(out=ROOT / "site" / "index.html"):
     data = json.dumps(payload(), separators=(",", ":"), ensure_ascii=False).replace("</", "<\\/").replace("<!--", "<\\!--")
     scripts = [("/*DATA*/", "window.QUARRY = " + data + ";")] + [(mark, (WEB / f).read_text()) for mark, f in PARTS]
     hashes = " ".join("'sha256-" + base64.b64encode(hashlib.sha256(text.encode()).digest()).decode() + "'" for _, text in scripts)
-    html = html.replace("/*CSS*/", (WEB / "style.css").read_text()).replace("HASHES", hashes)       # only these scripts may run on the page
+    font = "data:font/woff2;base64," + base64.b64encode((WEB / "fonts" / "dm-sans.woff2").read_bytes()).decode()
+    html = html.replace("/*CSS*/", (WEB / "style.css").read_text().replace("FONT", font)).replace("/*ICONS*/", (WEB / "icons.svg").read_text())
+    html = html.replace("HASHES", hashes)       # only these scripts may run on the page
     for mark, text in scripts:
         html = html.replace(mark, text)
     Path(out).parent.mkdir(exist_ok=True)

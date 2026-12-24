@@ -9,7 +9,7 @@ import pytest
 from quarry import sitebuild, web
 
 PAGE = (sitebuild.ROOT / "site" / "index.html").read_text()
-WEB = {p.name: p.read_text() for p in sitebuild.WEB.iterdir()}
+WEB = {p.name: p.read_text() for p in sitebuild.WEB.iterdir() if p.suffix in (".js", ".html", ".css")}
 
 
 @pytest.fixture(scope="module")
