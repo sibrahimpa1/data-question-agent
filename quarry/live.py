@@ -105,7 +105,7 @@ def proof(spec, ctx):
     out = []
     for role, r in ctx.policy["roles"].items():
         c = S.Ctx(role, ctx.db, ctx.policy, ctx.layer)
-        sp = S.check(spec, c)
+        sp = S.check(spec, ctx)         # named by someone who may see every region
         a = S.run(sp, c)
         row = {"role": role, "name": r["name"], "title": r["title"], "scope": r.get("scope"), "unit": a["unit"], "kind": a["kind"], "total": a.get("total"),
                "why": a.get("why"), "rows": len(a.get("rows", [])), "matches": None}

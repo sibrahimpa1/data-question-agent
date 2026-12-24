@@ -264,11 +264,20 @@ class Service:
             raise ValueError(f"questions can be up to {MAX_QUESTION} characters")
         if self.work_left(user) <= 0:
             raise OverBudget("today's query budget is used up; it starts again at midnight UTC")
-        k = "ask:" + key(user, question.strip().lower(), day)
+        k = "ask:" + key(user, qkey(question), day, self._basis(question))
         job = self.jobs.enqueue("question.answer", {"user": user, "question": question, "key": k}, key=k)
-        if job["duplicate"]:
+        if job["duplicate"] and self.jobs.reopen(job["id"]):
+            job["status"] = "queued"
+        elif job["duplicate"]:
             log.info("question already asked", extra={"ctx": {"user": user, "job": job["id"]}})
         return job
+
+    def _basis(self, question):
+        """What today's answer rests on: the last load, a correction, the definitions and the column classes. When one of
+        them changes, the same question is a new one."""
+        ver = self.s.get("verified", qkey(question))
+        return key(self.warehouse(), ver and ver["sql"], *[(m, r["v"]) for m, r in sorted(self.layer().items())], *[d["id"] for d in self.s.list("definitions", "applied")],
+                   *[(c["table"], c["column"], c["_status"]) for c in self.s.list("columns", limit=1000)])
 
     def _answer(self, p, asked_at=None):
         user, q = p["user"], p["question"]
@@ -341,7 +350,11 @@ class Service:
 
     def scan(self, user, month):
         self._require(user, "signals.scan")
-        return self.jobs.enqueue("signals.scan", {"month": month}, key=f"scan:{month}")
+        return self._queue_scan(month, self._today())
+
+    def _queue_scan(self, month, day):
+        """Once a day for the same warehouse. Alerts have keys of their own, so a signal that is still there isn't sent again."""
+        return self.jobs.enqueue("signals.scan", {"month": month}, key=f"scan:{month}:{day}:{key(self.warehouse())}")
 
     def _scan(self):
         sent = withheld = 0
@@ -354,7 +367,8 @@ class Service:
                     withheld += 1
                     self.audit.record("system", "alert.withheld", f"signal:{sig['id']}", {"user": sub["user"], "why": why})
                     continue
-                self.jobs.enqueue("alert.send", {"signal": sig["id"], "text": sig["text"], **sub}, key=f"alert:{sig['id']}:{sig['month']}:{sub['user']}")
+                about = key(sig["metric"], sig["segment"], sig["month"])         # not its number in the list, which is only a rank
+                self.jobs.enqueue("alert.send", {"signal": sig["id"], "about": about, "text": sig["text"], **sub}, key=f"alert:{about}:{sub['user']}")
                 sent += 1
         return {"queued": sent, "withheld": withheld}
 
@@ -363,7 +377,7 @@ class Service:
             self.adapters["Slack"].call("chat.postMessage", channel=p["target"], text=p["text"])
         else:
             self.adapters["Email"].call("send", to=p["target"], subject="Quarry signal", body=p["text"])
-        self.s.put("deliveries", f"alert:{p['signal']}:{p['user']}", {"what": f"Signal {p['signal']}", "to": p["target"], "user": p["user"],
+        self.s.put("deliveries", f"alert:{p.get('about', p['signal'])}:{p['user']}", {"what": f"Signal {p['signal']}", "to": p["target"], "user": p["user"],
                                                                      "channel": p["channel"], "text": p["text"]}, status="sent")
         return {"to": p["target"]}
 
@@ -438,9 +452,9 @@ class Service:
 
     # ---------------------------------------------------------------- warehouse loads
     def warehouse(self):
-        """The warehouse as of the latest applied load (the base file before any)."""
-        done = [x for x in self.s.list("loads", "applied") if x.get("path")]
-        return Path(done[-1]["path"]) if done else guard.ensure_db()
+        """The warehouse as of the last load to be applied, which isn't always the last to arrive (the base file before any)."""
+        done = [x for x in self.s.list("loads", "applied", limit=100000) if x.get("path")]
+        return Path(max(done, key=lambda x: (x.get("n", 0), x.get("applied", 0)))["path"]) if done else guard.ensure_db()
 
     def load_webhook(self, headers, body: bytes):
         """Signed 'load finished' event from dbt, Fivetran or the ERP: HMAC over '<timestamp>.<body>', within the
@@ -476,13 +490,16 @@ class Service:
             return self.jobs.enqueue("load.apply", {"load": load}, key=f"load:{load}")
 
     def _apply_load(self, p):
-        load = p["load"]
-        path = self.adapters["Warehouse (Snowflake)"].call("load", load=load, src=self.warehouse())
-        rec = self.s.get("loads", load)
-        self.s.put("loads", load, dict({k: v for k, v in rec.items() if not k.startswith("_")}, path=path, applied=self.s.clock()), status="applied")
-        self.jobs.enqueue("schema.sync", {}, key=f"sync:load:{load}")
-        self.jobs.enqueue("pins.refresh", {"load": load}, key=f"pins:{load}", delay=1)
-        self._recheck(load)
+        load, src = p["load"], self.warehouse()
+        path = self.adapters["Warehouse (Snowflake)"].call("load", load=load, src=src)
+        with self.s.tx():       # the load and what follows from it: all of it or none
+            if self.warehouse() != src:
+                raise ConnectionError("another load was applied meanwhile; this one starts again on top of it")
+            rec, n = self.s.get("loads", load), len(self.s.list("loads", "applied", limit=100000))
+            self.s.put("loads", load, dict({k: v for k, v in rec.items() if not k.startswith("_")}, path=path, applied=self.s.clock(), n=n + 1), status="applied")
+            self.jobs.enqueue("schema.sync", {}, key=f"sync:load:{load}")
+            self.jobs.enqueue("pins.refresh", {"load": load}, key=f"pins:{load}", delay=1)
+            self._recheck(load)
         return {"load": load}
 
     # ---------------------------------------------------------------- pins
@@ -503,10 +520,11 @@ class Service:
         if not res["ok"]:
             raise ValueError(f"the query {res['denied'][0] if res['denied'] else res['error']}")
         pid = "P-" + key(who, title, sql)[:6]
-        if self.s.get("pins", pid):
-            return self.s.get("pins", pid)
+        old = self.s.get("pins", pid)
+        if old and old["_status"] != "removed":
+            return old
         self.s.put("pins", pid, {"id": pid, "owner": who, "title": title, "sql": sql, "from": answer_key, "columns": res["columns"],
-                                 "rows": res["rows"][:200], "load": None, "at": self.s.clock(), "history": []}, status="active")
+                                 "rows": res["rows"], "load": None, "at": self.s.clock(), "history": []}, status="active")
         self.audit.record(who, "pin.created", f"pin:{pid}", {"title": title}, USERS[who]["role"])
         return self.s.get("pins", pid)
 
@@ -544,6 +562,10 @@ class Service:
         seen = pin["_version"]          # if someone removes or edits the pin while it re-runs, this run gives way and is retried
         base = {k: v for k, v in pin.items() if not k.startswith("_")}
         res = guard.run(pin["sql"], USERS[pin["owner"]]["data"], db=self.warehouse(), policy=self.policy())
+        with self.s.tx():       # the new rows and the news about them together, so a crash can't keep one without the other
+            return self._settle(p, pin, base, seen, res)
+
+    def _settle(self, p, pin, base, seen, res):
         if not res["ok"]:
             why = res["denied"][0] if res["denied"] else res["error"]
             base["history"] = base["history"] + [{"load": p["load"], "at": self.s.clock(), "outcome": "paused", "why": why}]
@@ -558,7 +580,7 @@ class Service:
         big = pins.material(changes, float(self.s.setting("pin_change_pct")))
         entry = {"load": p["load"], "at": self.s.clock(), "outcome": "changed" if big else ("moved" if changes else "same"),
                  "changes": changes[:12], "material": len(big)}
-        self.s.put("pins", pin["id"], dict(base, columns=res["columns"], rows=res["rows"][:200], load=p["load"],
+        self.s.put("pins", pin["id"], dict(base, columns=res["columns"], rows=res["rows"], load=p["load"],
                                            history=(base["history"] + [entry])[-60:]), status="changed" if big else "active", expect_version=seen)
         if big:
             text = pins.explain(pin["title"], big, p["load"])
@@ -880,7 +902,7 @@ class Service:
         report on its day (the report_day setting, UTC). Idempotency keys make every tick after the first a no-op."""
         t = time.gmtime(now if now is not None else self.s.clock())
         month = time.strftime("%Y-%m", time.gmtime(calendar.timegm((t.tm_year, t.tm_mon, 1, 0, 0, 0)) - 86400))
-        out = [self.jobs.enqueue("signals.scan", {"month": month}, key=f"scan:{month}")]
+        out = [self._queue_scan(month, time.strftime("%Y-%m-%d", t))]
         day, at = self.s.setting("report_day").split()
         if DAYS[t.tm_wday] == day and time.strftime("%H:%M", t) >= at:
             out.append(self.jobs.enqueue("report.build", {"week": report.WEEK[0]}, key=f"report:{report.WEEK[0]}"))

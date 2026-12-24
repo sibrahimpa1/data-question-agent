@@ -86,7 +86,7 @@ class Ctx:
     def __init__(self, role, db=None, policy=None, layer=None):
         self.role, self.db, self.policy = role, db or guard.DB, policy or guard.POLICY
         self.layer = dict({k: h[-1] for k, h in HISTORY.items()}, **(layer or {}))
-        self.work = 0
+        self.work, self.customers = 0, None
 
     def run(self, sql, role=None, max_rows=None):
         policy = dict(self.policy, max_rows=max_rows) if max_rows else self.policy
@@ -223,6 +223,20 @@ def _period(p, what="period"):
     return {"from": a, "to": b}
 
 
+def customers(ctx):
+    """The customers this role may name. Someone limited to a region gets theirs only: a name from elsewhere is as unknown
+    as one that doesn't exist, so asking about it doesn't confirm who buys there."""
+    if not ctx.scope():
+        return facts(ctx)["members"]["customer"]
+    if ctx.customers is None:
+        ctx.customers = [r[0] for r in ctx.run("SELECT company FROM customers ORDER BY id", max_rows=5000)["rows"]]
+    return ctx.customers
+
+
+def members(ctx):
+    return dict(facts(ctx)["members"], customer=customers(ctx))
+
+
 def _members(v, what, ctx):
     if not isinstance(v, dict):
         raise Bad(f"{what} is a set of dimensions")
@@ -231,7 +245,7 @@ def _members(v, what, ctx):
         if dim not in v:
             continue
         vals = v[dim]
-        known = facts(ctx)["members"][dim]
+        known = customers(ctx) if dim == "customer" else facts(ctx)["members"][dim]
         if not isinstance(vals, list) or not 0 < len(vals) <= 50 or not all(isinstance(x, str) and x in known for x in vals):
             raise Bad(f"unknown {dim}")
         out[dim] = sorted(set(vals), key=known.index)

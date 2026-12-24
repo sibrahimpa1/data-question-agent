@@ -310,7 +310,7 @@ def scenario(spec, ctx, levers, response=0.0):
                 vol *= 1 + lv["to"] / 100.0
             else:
                 c2 *= 1 + lv["to"] / 100.0
-        if response and d2 != disc:
+        if response and d2 != disc and disc < 1:       # what was given away has no price to react to
             vol *= ((1 - d2) / (1 - disc)) ** -response
         old = {"units": units, "list": lst, "net": lst * (1 - disc), "cost": cost}
         new = {"units": units * vol, "list": lst * vol, "net": lst * vol * (1 - d2), "cost": c2 * vol}
@@ -321,7 +321,7 @@ def scenario(spec, ctx, levers, response=0.0):
                 slice_was[k] += old[k]
                 slice_now[k] += new[k]
         deeper |= hit and vol > 0
-    f = lambda t: dict({"revenue": round(t["net"], 2), "units": round(t["units"], 1), "discount": round(100 * (1 - t["net"] / t["list"]), 1)},  # noqa: E731
+    f = lambda t: dict({"revenue": round(t["net"], 2), "units": round(t["units"], 1), "discount": round(100 * (1 - t["net"] / t["list"]), 1) if t["list"] else 0.0},  # noqa: E731
                        **({"profit": round(t["net"] - t["cost"], 2), "margin": round(100 * (1 - t["cost"] / t["net"]), 1) if t["net"] else None} if sees_cost else {}))
     out = {"kind": "scenario", "period": S.period_name(rng), "was": f(was), "now": f(now), "levers": levers, "response": response, "sees_cost": sees_cost}
     if deeper and sees_cost and slice_now["units"] and slice_was["units"]:

@@ -91,8 +91,15 @@ def check_answer(text, res):
     return bad
 
 
+def nothing(res):
+    """No rows, or one row of empty totals, which is what SUM gives when no row matches."""
+    return not res["rows"] or len(res["rows"]) == 1 and all(v is None for v in res["rows"][0])
+
+
 def template(res):
     cols, rows = res["columns"], res["rows"]
+    if nothing(res):
+        return "Nothing matches that question."
     if len(rows) == 1 and len(cols) == 1:
         return f"{cols[0].replace('_', ' ').capitalize()}: {rows[0][0]:,}."
     texts = [i for i, c in enumerate(cols) if isinstance(rows[0][i], str)]
@@ -145,6 +152,8 @@ def ask(question, role, policy=None, db=None, sql=None, rewrite=None):
         return dict(out, kind="refused", answer=f"I can't answer that: the query {why}.")
     out["chart"] = chart_for(res)
     draft = answers.get(role) or answers.get("any") or ""
+    if nothing(res):                    # a draft written before the rows were seen has nothing to stand on
+        return dict(out, kind="answer", answer=template(res), draft={"text": draft, "rejected": "the query found nothing" if draft else None})
     bad = check_answer(draft, res) if draft else ["(no draft)"]
     if bad:
         out.update(kind="answer", answer=template(res), draft={"text": draft, "rejected": f"states {', '.join(bad)}, which isn't in the result"})

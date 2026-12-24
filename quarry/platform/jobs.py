@@ -118,6 +118,11 @@ class Jobs:
                 log.debug(traceback.format_exc())
             return {"id": job["id"], "status": status, "error": str(e)}
 
+    def reopen(self, job_id):
+        """Someone asks again for work that was given up on or dropped: it gets a fresh set of attempts."""
+        return self.s.x("UPDATE jobs SET status='queued', run_after=?, attempts=0, finished_at=NULL WHERE id=? AND status IN ('dead','dropped')",
+                        (self.s.clock(), job_id)).rowcount == 1
+
     def retry(self, job_id, actor="system"):
         if self.s.x("UPDATE jobs SET status='queued', run_after=?, attempts=0 WHERE id=? AND status='dead'", (self.s.clock(), job_id)).rowcount != 1:
             raise KeyError(job_id)

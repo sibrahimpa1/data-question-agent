@@ -166,9 +166,10 @@ def read(question, ctx):
     year_on = bool(t.take(r"year over year|year on year|yoy|(?:vs|versus|against|compared (?:to|with)|than|over|on) (?:the )?(?:same (?:period|month|quarter|time) )?(?:last year|a year (?:ago|earlier|before)|the year before|prior year|previous year)"))
     prev_on = bool(t.take(r"month over month|month on month|mom|(?:vs|versus|against|compared (?:to|with)|than|over|on) (?:the )?(?:last|previous|prior) (?:month|quarter|week|period)|(?:vs|versus|against|compared (?:to|with)|than) the (?:month|quarter|week|period) before"))
 
+    known = S.members(ctx)
     # members, longest names first; "without X" and "except X" leave them out
     names = [(dim, m, "|".join([re.sub(r"[^\w\s\-]", " ", m.lower()).strip(), *filter(None, [MEMBER_WORDS.get(dim, {}).get(m)])]))
-             for dim in S.FILTERS for m in f["members"][dim]]
+             for dim in S.FILTERS for m in known[dim]]
     names += [(dim, ms, rx) for rx, (dim, ms) in FAMILIES.items()]
     for dim, member, rx in sorted(names, key=lambda x: -max(map(len, x[2].split("|")))):
         rx = re.sub(r"\s+", r"\\s+", rx)

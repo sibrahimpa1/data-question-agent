@@ -41,17 +41,23 @@ def build(db=None):
     kpis = []
     for i, c in enumerate(now["columns"]):
         a, b = now["rows"][0][i], before["rows"][0][i]
-        change = round(a - b, 1) if c == "margin_pct" else round(100.0 * (a - b) / b, 1)
+        if a is None and c == "revenue":
+            a = 0.0
+        change = None if a is None or not b else round(a - b, 1) if c == "margin_pct" else round(100.0 * (a - b) / b, 1)
         kpis.append({"key": c, "now": a, "before": b, "change": change, "unit": "pts" if c == "margin_pct" else "%",
-                     "flag": abs(change) >= THRESH[c]})
+                     "flag": change is not None and abs(change) >= THRESH[c]})
     rn, rb = q(REGION_SQL, db, a=WEEK[0], b=WEEK[1]), q(REGION_SQL, db, a=PREV[0], b=PREV[1])
     regions = []
-    for x, y in zip(rn["rows"], rb["rows"]):
-        regions.append({"region": x[0], "revenue": x[1], "margin_now": x[2], "margin_before": y[2], "change": round(x[2] - y[2], 1),
-                        "flag": abs(x[2] - y[2]) >= THRESH["margin_pct"] or x[2] < 35})
+    new, old = ({r[0]: r[1:] for r in x["rows"]} for x in (rn, rb))
+    for name in sorted(set(new) | set(old)):        # by name: a region that sold nothing in one of the weeks isn't in both lists
+        (rev, m), was = new.get(name, (0.0, None)), old.get(name, (0.0, None))[1]
+        move = None if m is None or was is None else round(m - was, 1)
+        regions.append({"region": name, "revenue": rev, "margin_now": m, "margin_before": was, "change": move,
+                        "flag": m is None or m < 35 or move is not None and abs(m - was) >= THRESH["margin_pct"]})
     daily = q(DAILY_SQL, db)["rows"]
     facts = [k["now"] for k in kpis] + [k["before"] for k in kpis] + [k["change"] for k in kpis] + \
             [v for r in regions for v in (r["revenue"], r["margin_now"], r["margin_before"], r["change"])]
+    facts = [f for f in facts if f is not None]
     text = SAMPLE["text"]
     def known(n):
         n = abs(float(n.replace(",", "")))

@@ -26,8 +26,9 @@ def metrics(sql):
 
 
 def conditions(sql):
-    """Equality conditions on a literal anywhere in the query, without table aliases: {(column, value)}."""
-    return {(col.lower(), val) for _alias, col, val in COND.findall(sql or "")}
+    """Equality conditions on a literal anywhere in the query outside its comments, without table aliases: {(column, value)}."""
+    code = "".join(" " if m.group(0)[:2] in ("--", "/*") else m.group(0) for m in re.finditer(TOKEN.pattern + r"|\s+", sql or "", re.S))
+    return {(col.lower(), val) for _alias, col, val in COND.findall(code)}
 
 
 def added(old_sql, new_sql):
@@ -60,8 +61,33 @@ def suggestions(corrections, applied=(), dismissed=()):
 
 
 def breaks(sql, d):
-    """True when a query computes the metric without the definition's condition."""
-    return d["metric"] in metrics(sql) and (d["column"], d["value"]) not in conditions(sql)
+    """True when a query computes the metric without the definition's condition, or with it where it doesn't bind."""
+    return d["metric"] in metrics(sql) and not _binds(sql, d["column"], d["value"])
+
+
+def _binds(sql, column, value):
+    """Whether column = 'value' holds for every row the query counts: not in a comment, not after NOT, and not one side of
+    an OR. Brackets carry their verdict outwards until the SELECT they belong to."""
+    t = [m.group(0) for m in TOKEN.finditer(sql) if m.group(0)[:2] not in ("--", "/*")]
+    frames = [[False, False, False, False]]         # found here, an OR here, a NOT before the bracket, a SELECT of its own
+    held = False
+    for i, x in enumerate(t):
+        up = x.upper()
+        if x == "(":
+            frames.append([False, False, i > 0 and t[i - 1].upper() == "NOT", i + 1 < len(t) and t[i + 1].upper() in ("SELECT", "WITH")])
+        elif x == ")" and len(frames) > 1:
+            found, either, negated, own = frames.pop()
+            if found and not either and not negated:
+                if own:
+                    held = True
+                else:
+                    frames[-1][0] = True
+        elif up == "OR":
+            frames[-1][1] = True
+        elif x.lower() == column and t[i + 1:i + 3] == ["=", f"'{value}'"]:
+            before = t[i - 3] if i > 2 and t[i - 1] == "." else t[i - 1] if i else ""
+            frames[-1][0] |= before.upper() != "NOT"
+    return held or frames[0][0] and not frames[0][1]
 
 
 TOKEN = re.compile(r"'(?:[^']|'')*'|\"[^\"]*\"|--[^\n]*|/\*.*?\*/|[()]|\w+|[^\s\w]", re.S)
