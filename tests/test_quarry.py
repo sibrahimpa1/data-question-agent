@@ -162,6 +162,17 @@ def test_browser_engine_matches_cpython():
         pytest.skip("needs node and: npm install --no-save --prefix tests pyodide@0.27.7")
     cases = [[sql, "finance"] for _, sql in evals.ATTACKS]
     cases += [[q["sql"], role] for q in QUESTIONS if q["sql"] for role in ("sales", "finance")]
+    cases += [[sql, "south"] for _, sql in evals.ROW_ATTACKS]
+    margin = {"metric": "margin", "by": ["region"], "period": {"rel": "months", "n": 1}, "compare": "previous", "sort": "worst"}
+    late, sales = {"role": "finance", "load": "L-0863"}, {"metric": "revenue", "by": ["channel"], "period": {"rel": "months", "n": 1}}
+    cert = web.call("certify", {"ctx": {"role": "finance"}, "spec": sales})["cert"]
+    ops = [("ask", {"question": q["ask"], "ctx": {"role": role}}) for q in QUESTIONS for role in ("finance", "south")]
+    ops += [("trail", {"spec": margin, "ctx": {"role": "finance"}}), ("tree", {"spec": margin, "path": [{"dim": "region", "is": "South"}], "ctx": {"role": "finance"}}),
+            ("scenario", {"spec": margin, "levers": [{"what": "discount", "to": 10, "where": {"region": ["South"]}}], "response": 1.2, "ctx": {"role": "finance"}}),
+            ("forecast", {"spec": sales, "ctx": {"role": "sales"}}), ("metrics", {"ctx": late}), ("proof", {"spec": sales, "ctx": late}),
+            ("impact", {"metric": "revenue", "rules": {"statuses": ["completed", "partial"]}, "specs": [sales], "ctx": late}),
+            ("compare", {"spec": sales, "since": "L-0862", "ctx": late}), ("expired", {"cert": cert, "ctx": late}), ("open", {"spec": {"metric": "nope"}, "ctx": late})]
+    cases += [[{"op": op, "args": args}, None] for op, args in ops]
     import tempfile
     with tempfile.TemporaryDirectory() as tmp:
         cin, cout = Path(tmp) / "cases.json", Path(tmp) / "out.json"
@@ -171,5 +182,10 @@ def test_browser_engine_matches_cpython():
         results = json.loads(cout.read_text())
     assert len(results) == len(cases)
     for (sql, role), got in zip(cases, results):
+        if isinstance(sql, dict):
+            want = json.loads(web.call_json(sql["op"], json.dumps(sql["args"])))
+            got.pop("work", None), want.pop("work", None)       # SQLite builds count work a little differently
+            assert got == want, sql
+            continue
         want = json.loads(web.run(sql, role))
         assert (got["kind"], got["answer"], got["result"]["rows"]) == (want["kind"], want["answer"], want["result"]["rows"]), sql

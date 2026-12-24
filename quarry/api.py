@@ -13,6 +13,12 @@ Every caller has a token-bucket rate limit and a daily share of the warehouse. M
     GET  /api/definitions/suggestions      conditions corrections keep adding, proposed as metric definitions
     GET  /api/definitions/{id}/what-if     every query the definition would change, before and after
     POST /api/definitions/{id}/apply|dismiss
+    POST /api/read                         {"question": ...}: read into a governed metric, with every other reading and its value
+    POST /api/analysis/{op}                {"spec": ...}: open, trail, tree, scenario, forecast, proof
+    GET/POST /api/analyses                 saved analyses, own and shared; DELETE /api/analyses/{id}; POST /api/analyses/{id}/certify
+    GET  /api/metrics                      every metric, its rules, version and last month's value
+    GET/POST /api/metrics/changes          {"metric": ..., "rules": ..., "note": ...}: propose a new version, with its impact
+    POST /api/metrics/changes/{id}/approve|reject   (approve: not by whoever proposed it)
     GET  /api/pins, POST /api/pins         {"answer": key} or {"sql": ..., "title": ...}; DELETE /api/pins/{id}
     POST /api/hooks/warehouse              signed "load finished" from dbt, Fivetran or the ERP (HMAC, age window, once)
     POST /api/subscriptions                {"channel": "slack"|"email", "target": ...}: signal alerts
@@ -178,6 +184,49 @@ def make_app(svc=None, today=lambda: time.strftime("%Y-%m-%d")):
     @app.post("/api/definitions/{sid}/{what}")
     def decide(sid: str, what: str, who: str = Depends(identity)):
         return guard(svc.decide_definition, who, sid, what)
+
+    @app.post("/api/read")
+    def read_question(body: dict = Body(...), who: str = Depends(identity)):
+        return guard(svc.analyse, who, "ask", body)
+
+    @app.post("/api/analysis/{op}")
+    def analysis(op: str, body: dict = Body(...), who: str = Depends(identity)):
+        if op not in ("open", "trail", "tree", "scenario", "forecast", "proof"):
+            raise HTTPException(404, "Not found.")
+        return guard(svc.analyse, who, op, body)
+
+    @app.get("/api/analyses")
+    def analyses(who: str = Depends(identity)):
+        return guard(svc.analyses, who)
+
+    @app.post("/api/analyses", status_code=201)
+    def save_analysis(body: dict = Body(...), who: str = Depends(identity)):
+        return guard(svc.save_analysis, who, body.get("spec"), body.get("title"), body.get("shared", False))
+
+    @app.delete("/api/analyses/{aid}", status_code=204)
+    def remove_analysis(aid: str, who: str = Depends(identity)):
+        guard(svc.remove_analysis, who, aid)
+
+    @app.post("/api/analyses/{aid}/certify")
+    def certify(aid: str, who: str = Depends(identity)):
+        return guard(svc.certify, who, aid)
+
+    @app.get("/api/metrics")
+    def metrics(who: str = Depends(identity)):
+        return guard(svc.analyse, who, "metrics", {})
+
+    @app.get("/api/metrics/changes")
+    def metric_changes(who: str = Depends(identity)):
+        guard(svc._require, who, "metrics.propose")
+        return svc.s.list("metric_changes", limit=1000)
+
+    @app.post("/api/metrics/changes", status_code=201)
+    def propose(body: dict = Body(...), who: str = Depends(identity)):
+        return guard(svc.propose_metric, who, body.get("metric"), body.get("rules"), body.get("note"))
+
+    @app.post("/api/metrics/changes/{cid}/{what}")
+    def decide_metric(cid: str, what: str, who: str = Depends(identity)):
+        return guard(svc.decide_metric, who, cid, what)
 
     @app.get("/api/pins")
     def pins(who: str = Depends(identity)):

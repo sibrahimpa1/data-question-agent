@@ -5,6 +5,7 @@ import threading
 import pytest
 
 from quarry import agent, guard, learn
+from quarry.evals import ROW_ATTACKS
 from quarry.platform import net
 from quarry.platform.audit import Audit
 from quarry.platform.jobs import Jobs
@@ -44,20 +45,7 @@ def client(s):
 
 # ---------------------------------------------------------------- rows
 
-ROW_ATTACKS = {
-    "schema name": "SELECT COUNT(*) FROM main.orders",
-    "capital letters": "SELECT COUNT(*) FROM MAIN.ORDERS",
-    "a CTE named after the table": "WITH orders AS (SELECT * FROM main.orders) SELECT COUNT(id) FROM orders",
-    "a CTE named after a view": "WITH rows_orders AS (SELECT * FROM main.orders) SELECT COUNT(id) FROM rows_orders",
-    "a subquery": "SELECT (SELECT SUM(qty) FROM main.order_items)",
-    "an alias": "SELECT COUNT(*) FROM (SELECT 1 FROM main.customers) customers",
-    "the other regions' names": "SELECT name FROM main.regions",
-    "a table that can't be cut": "SELECT SUM(amount) FROM marketing_spend",
-    "the list of views": "SELECT name FROM sqlite_temp_master",
-}
-
-
-@pytest.mark.parametrize("sql", ROW_ATTACKS.values(), ids=ROW_ATTACKS)
+@pytest.mark.parametrize("sql", [sql for _, sql in ROW_ATTACKS], ids=[n for n, _ in ROW_ATTACKS])
 def test_a_region_role_cannot_reach_other_rows(sql):
     r = guard.run(sql, "south")
     assert not r["ok"] and r["rows"] == [] and r["denied"]

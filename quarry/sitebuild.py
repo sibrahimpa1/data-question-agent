@@ -12,7 +12,8 @@ ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
 ROLES = ("finance", "sales")
 PYODIDE = "https://cdn.jsdelivr.net/pyodide/v0.27.7/full/"
-ENGINE_FILES = {"__init__.py", "warehouse.py", "guard.py", "agent.py", "questions.py", "recorded.json", "web.py"}
+ENGINE_FILES = {"__init__.py", "warehouse.py", "guard.py", "agent.py", "questions.py", "recorded.json", "web.py", "semantic.py", "reader.py", "explain.py",
+                "live.py", "pins.py"}
 
 
 def schema():

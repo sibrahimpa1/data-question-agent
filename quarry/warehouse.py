@@ -113,6 +113,7 @@ LOADS = {
     "L-0861": "The ERP pushes late cancellations for October Web orders (chargebacks) and two new columns upstream "
                    "added: customers.tax_id and orders.coupon_code.",
     "L-0862": "A routine refresh; no rows change.",
+    "L-0863": "The ERP starts marking orders that shipped in parts as 'partial'. Until then they were 'completed'.",
 }
 
 
@@ -133,6 +134,8 @@ def apply_load(src, dst, load_id):
         late = [r[0] for r in con.execute("""SELECT id FROM orders WHERE channel='Web' AND status='completed'
             AND order_date BETWEEN '2026-10-20' AND '2026-10-31' ORDER BY id LIMIT 14""")]
         con.executemany("UPDATE orders SET status='cancelled' WHERE id=?", [(i,) for i in late])
+    if load_id == "L-0863":
+        con.execute("UPDATE orders SET status='partial' WHERE status='completed' AND order_date >= '2026-08-01' AND id % 9 = 0")
     con.commit()
     con.close()
     os.replace(tmp, dst)

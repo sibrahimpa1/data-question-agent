@@ -17,6 +17,9 @@ background jobs, with roles and a hash-chained audit log.
 - Pins: anyone may pin an answer. Each warehouse load (a signed webhook from dbt, Fivetran or the ERP,
   handled once per load id) re-runs every pin as its owner; a move past the threshold is explained row by
   row and the owner is told once per load, and a pin its owner may no longer read is paused (quarry/pins.py).
+- The metric layer: questions read into governed metrics, analyses saved and shared as specs, certifications that
+  lapse when what they rested on changes, and definitions changed by one person and approved by another
+  (quarry/semantic.py, reader.py, explain.py, live.py).
 - API keys, rate limits, settings with ranges, paged question log, CSV exports, signed outgoing webhooks.
 """
 from __future__ import annotations
@@ -37,7 +40,8 @@ import time
 from pathlib import Path
 from urllib.parse import quote
 
-from . import agent, guard, insights, learn, pins, report, warehouse
+from . import agent, guard, insights, learn, live, pins, report, warehouse, web
+from . import semantic as S
 from .platform import net
 from .platform.access import ApiKeys, RateLimit, WebhookLog, same, sign
 from .platform.adapters import Mock
@@ -62,6 +66,8 @@ PERMISSIONS = {
     "pin": ["Finance", "Sales", "Analyst"], "answers.review": ["Analyst"], "definitions.apply": ["Analyst"],
     "keys.manage": ["Admin"], "webhooks.manage": ["Admin"], "export": ["Finance", "Analyst", "Admin"],
     "ops.read": ["Analyst", "Admin"],
+    "certify": ["Finance", "Analyst"], "metrics.propose": ["Finance", "Analyst"], "metrics.approve": ["Finance", "Analyst"],
+    "access.proof": ["Finance", "Analyst"],
 }
 DEMO_SECRET = "demo-load-secret-0001"      # only good for the demo: a real service refuses loads signed with it
 DEFAULT_SETTINGS = {"signals_channel": "#revenue-signals", "report_day": "Monday 07:00", "max_rows": guard.POLICY["max_rows"],
@@ -70,7 +76,7 @@ DEFAULT_SETTINGS = {"signals_channel": "#revenue-signals", "report_day": "Monday
 RANGES = {"max_rows": (10, 5000), "pin_change_pct": (0.1, 50.0), "rate_per_minute": (5, 6000), "webhook_tolerance_seconds": (30, 3600),
           "daily_work": (3_000_000, 10_000_000_000)}
 SECRETS = {"load_secret"}
-WEBHOOK_EVENTS = ("pin.changed", "pin.paused", "column.quarantined", "definition.applied")
+WEBHOOK_EVENTS = ("pin.changed", "pin.paused", "column.quarantined", "definition.applied", "metric.changed", "certification.expired")
 CLASSES = {"allowed": "Readable by every role", "finance": "Finance roles only", "pii": "Personal data: refused for everyone"}
 ENV = {"Warehouse (Snowflake)": ["SNOWFLAKE_ACCOUNT", "SNOWFLAKE_USER", "SNOWFLAKE_ROLE"], "Claude": ["ANTHROPIC_API_KEY"],
        "Slack": ["SLACK_BOT_TOKEN"], "Email": ["SMTP_URL", "REPORT_FROM"], "Outgoing webhooks": []}
@@ -170,6 +176,7 @@ class Service:
         self.jobs.handler("pins.refresh")(lambda p, j: self._refresh_all(p))
         self.jobs.handler("pin.refresh")(lambda p, j: self._refresh(p))
         self.jobs.handler("pin.notify")(lambda p, j: self._notify(p))
+        self.jobs.handler("certificates.check")(lambda p, j: self._check_certificates(p))
         self.jobs.handler("webhook.deliver")(lambda p, j: self._deliver_webhook(p))
         self.jobs.handler("question.answer")(lambda p, j: self._answer(p, j["created_at"]))
         self.jobs.handler("signals.scan")(lambda p, j: self._scan())
@@ -275,6 +282,7 @@ class Service:
                "sql": r.get("sql"), "touched": res.get("touched", []), "rows": len(res.get("rows", [])),
                "columns": res.get("columns", []), "result": res.get("rows", [])[:50], "role": role,
                "verified_by": ver["by"] if ver else None, "definition": r.get("definition"),
+               "check": self._cross_check(user, q, r.get("sql")) if r["kind"] == "answer" else None,
                "held": (r.get("draft") or {}).get("rejected"), "why": (res.get("denied") or [None])[0] if r["kind"] == "refused" else None}
         self.s.put("answers", p["key"], rec, status=r["kind"])
         self.audit.record(user, "question." + r["kind"], p["key"], {"question": q, "why": rec["why"], "held": rec["held"],
@@ -282,6 +290,13 @@ class Service:
                                                                    "touched": rec["touched"][:8]}, USERS[user]["role"])
         log.info("question answered", extra={"ctx": {"user": user, "kind": r["kind"], "rows": rec["rows"]}})
         return {"kind": r["kind"]}
+
+    def _cross_check(self, user, question, sql):
+        """Claude's query next to the metric layer's own answer: a second opinion that isn't a second model."""
+        ctx = self.ctx(user)
+        out = live.cross_check(question, sql, ctx)
+        self.charge(user, ctx.work)
+        return out
 
     def _definitions_rewrite(self, sql):
         """Applied definitions, enforced on the query before it runs. Returns (sql, note or None)."""
@@ -418,6 +433,7 @@ class Service:
         if not rec:
             raise KeyError(column)
         self.s.put("columns", column, {k: rec[k] for k in ("table", "column", "type")}, status=cls)
+        self._recheck(f"{column}:{cls}:{int(self.s.clock())}")
         self.audit.record(user, "schema.classified", f"column:{column}", {"class": cls}, USERS[user]["role"])
 
     # ---------------------------------------------------------------- warehouse loads
@@ -466,6 +482,7 @@ class Service:
         self.s.put("loads", load, dict({k: v for k, v in rec.items() if not k.startswith("_")}, path=path, applied=self.s.clock()), status="applied")
         self.jobs.enqueue("schema.sync", {}, key=f"sync:load:{load}")
         self.jobs.enqueue("pins.refresh", {"load": load}, key=f"pins:{load}", delay=1)
+        self._recheck(load)
         return {"load": load}
 
     # ---------------------------------------------------------------- pins
@@ -553,7 +570,7 @@ class Service:
 
     def _notify(self, p):
         self.adapters["Slack"].call("chat.postMessage", channel=f"@{p['owner']}", text=p["text"])
-        self.s.put("deliveries", f"pin:{p['pin']}:{p['load']}", {"what": "Pin " + ("paused" if p["event"] == "pin.paused" else "changed"),
+        self.s.put("deliveries", f"pin:{p['pin']}:{p['load']}", {"what": {"pin.paused": "Pin paused", "pin.changed": "Pin changed"}.get(p["event"], "Certification expired"),
                                                                 "to": f"@{p['owner']}", "user": p["owner"], "channel": "slack", "text": p["text"]}, status="sent")
         return {"to": p["owner"]}
 
@@ -634,6 +651,146 @@ class Service:
         if status == "applied":
             self.emit("definition.applied", {"id": sid, "text": d["text"], "by": who, "affected": len(wi)}, sid)
         return self.s.get("definitions", sid)
+
+    # ---------------------------------------------------------------- the metric layer
+    def layer(self):
+        """The rules in force: the ones the code ships with, then each approved change."""
+        out = {m: h[-1] for m, h in S.HISTORY.items()}
+        for c in self.s.list("metric_changes", "approved", limit=10000):
+            if c["v"] > out[c["metric"]]["v"]:
+                out[c["metric"]] = c
+        return out
+
+    def ctx(self, user):
+        return S.Ctx(USERS[user]["data"], self.warehouse(), self.policy(), self.layer())
+
+    def analyse(self, user, op, args):
+        """One operation of the metric layer (read a question, open a spec, explain, what-if, forecast), as this person."""
+        need = {"proof": "access.proof", "impact": "metrics.propose"}.get(op, "ask")
+        self._require(user, need)
+        if op not in ("ask", "open", "trail", "tree", "scenario", "forecast", "metrics", "impact", "proof"):
+            raise KeyError(op)
+        if op == "ask" and (not isinstance(args.get("question"), str) or not 0 < len(args["question"].strip()) <= MAX_QUESTION):
+            raise ValueError(f"ask a question of up to {MAX_QUESTION} characters")
+        if self.work_left(user) <= 0:
+            raise OverBudget("today's query budget is used up; it starts again at midnight UTC")
+        ctx = self.ctx(user)
+        try:
+            out = web.OPS[op](ctx, args)
+        except (KeyError, TypeError, AttributeError):          # the shape of the request, not its values
+            raise ValueError("the request is missing something this operation needs")
+        finally:
+            self.charge(user, ctx.work)
+        return dict(out, work=ctx.work)
+
+    def _analysis(self, who, aid):
+        a = self.s.get("analyses", aid)
+        if not a or a["_status"] == "removed" or a["owner"] != who and not a["shared"]:
+            raise KeyError(aid)
+        return a
+
+    def _shown(self, a):
+        cert = a.get("certificate")
+        return dict({k: a[k] for k in ("id", "owner", "title", "spec", "shared", "at")},
+                    certified={"by": cert["by"], "at": cert["at"], "expired": self._lapsed(cert)} if cert else None)
+
+    def _lapsed(self, cert):
+        return live.expired(cert, S.Ctx("finance", self.warehouse(), self.policy(), self.layer()))
+
+    def save_analysis(self, who, spec, title=None, shared=False):
+        """Keeps the question, not the numbers: whoever opens it runs it as themselves."""
+        self._require(who, "pin")
+        ctx = self.ctx(who)
+        spec = S.check(spec, ctx)
+        if title is not None and (not isinstance(title, str) or not 0 < len(title.strip()) <= 200) or not isinstance(shared, bool):
+            raise ValueError("a title is up to 200 characters; shared is true or false")
+        aid = key(who, json.dumps(spec, sort_keys=True))
+        old = self.s.get("analyses", aid)
+        rec = {"id": aid, "owner": who, "title": (title or S.title(spec, ctx)).strip(), "spec": spec, "shared": shared, "at": self.s.clock(),
+               "certificate": (old or {}).get("certificate") if old and old["_status"] == "saved" else None}
+        self.s.put("analyses", aid, rec, status="saved")
+        self.audit.record(who, "analysis.saved", f"analysis:{aid}", {"title": rec["title"], "shared": shared}, USERS[who]["role"])
+        return self._shown(rec)
+
+    def analyses(self, who):
+        self._require(who, "read")
+        return [self._shown(a) for a in self.s.list("analyses", "saved", limit=1000) if a["owner"] == who or a["shared"]]
+
+    def remove_analysis(self, who, aid):
+        a = self._analysis(who, aid)
+        if a["owner"] != who:
+            raise Forbidden("only its owner can remove an analysis")
+        self.s.put("analyses", aid, {k: v for k, v in a.items() if not k.startswith("_")}, status="removed", expect_version=a["_version"])
+        self.audit.record(who, "analysis.removed", f"analysis:{aid}", None, USERS[who]["role"])
+
+    def certify(self, who, aid):
+        self._require(who, "certify")
+        a = self._analysis(who, aid)
+        cert = dict(live.certify(a["spec"], self.ctx(who)), by=who, at=self.s.clock())
+        self.s.put("analyses", aid, dict({k: v for k, v in a.items() if not k.startswith("_")}, certificate=cert), status="saved", expect_version=a["_version"])
+        self.audit.record(who, "analysis.certified", f"analysis:{aid}", {"metric": cert["metric"], "version": cert["version"]}, USERS[who]["role"])
+        return self._shown(self._analysis(who, aid))
+
+    def _recheck(self, why):
+        """Queues a look at every certificate after something they rest on may have changed."""
+        if any(a.get("certificate") for a in self.s.list("analyses", "saved", limit=1000)):
+            self.jobs.enqueue("certificates.check", {"after": why}, key=f"certs:{why}")
+
+    def _check_certificates(self, p):
+        """Tells whoever certified an analysis that it no longer holds. The page doesn't wait for this: it checks on every read."""
+        n = 0
+        for a in self.s.list("analyses", "saved", limit=1000):
+            cert = a.get("certificate")
+            why = self._lapsed(cert) if cert else []
+            if not why:
+                continue
+            k = f"{a['id']}:{key(cert['at'], *why)}"
+            self.audit.record("system", "certification.expired", f"analysis:{a['id']}", {"why": why, "after": p["after"]})
+            self.jobs.enqueue("pin.notify", {"pin": a["id"], "owner": cert["by"], "text": f"“{a['title']}” is no longer certified: {'; '.join(why)}.",
+                                             "event": "certification.expired", "load": p["after"]}, key=f"notify:{k}")
+            self.emit("certification.expired", {"analysis": a["id"], "why": why}, k)
+            n += 1
+        return {"expired": n}
+
+    def propose_metric(self, who, metric, rules, note=None):
+        """A new version of a metric's rules, with what it would do to every number built on it. Someone else approves it."""
+        self._require(who, "metrics.propose")
+        if note is not None and (not isinstance(note, str) or len(note) > 500):
+            raise ValueError("a note can be up to 500 characters")
+        saved = [a["spec"] for a in self.s.list("analyses", "saved", limit=1000) if a["shared"] or a["owner"] == who]
+        what = self.analyse(who, "impact", {"metric": metric, "rules": rules, "specs": saved[:20]})
+        cid = f"{metric}-{what['to']}-{key(json.dumps(what['rules'], sort_keys=True), self.s.clock())[:6]}"
+        self.s.put("metric_changes", cid, {"id": cid, "metric": metric, "v": what["to"], "from": what["from"], "rules": what["rules"], "note": note, "by": who,
+                                           "at": self.s.clock(), "impact": what["rows"]}, status="proposed")
+        self.audit.record(who, "metric.proposed", f"metric:{metric}", {"version": what["to"], "rules": what["rules"], "note": note}, USERS[who]["role"])
+        return self.s.get("metric_changes", cid)
+
+    def decide_metric(self, who, cid, what):
+        self._require(who, "metrics.approve")
+        if what not in ("approve", "reject"):
+            raise ValueError("approve or reject")
+        with self.s.tx():
+            c = self.s.get("metric_changes", cid)
+            if not c:
+                raise KeyError(cid)
+            if c["_status"] != "proposed":
+                raise ValueError(f"this change was already {c['_status']}")
+            if what == "approve" and c["by"] == who:
+                self.audit.record(who, "refused", "metrics.approve", {"why": "own change"}, USERS[who]["role"])
+                own = True
+            else:
+                own = False
+                if what == "approve" and self.layer()[c["metric"]]["v"] != c["from"]:
+                    raise ValueError(f"the metric has moved on since version {c['from']}; propose the change again")
+                self.s.put("metric_changes", cid, dict({k: v for k, v in c.items() if not k.startswith("_")}, decided_by=who, decided_at=self.s.clock()),
+                           status="approved" if what == "approve" else "rejected", expect_version=c["_version"])
+                self.audit.record(who, f"metric.{'approved' if what == 'approve' else 'rejected'}", f"metric:{c['metric']}", {"version": c["v"]}, USERS[who]["role"])
+        if own:
+            raise Forbidden("someone else has to approve your change")
+        if what == "approve":
+            self.emit("metric.changed", {"metric": c["metric"], "version": c["v"], "by": c["by"], "approved_by": who}, cid)
+            self._recheck(cid)
+        return self.s.get("metric_changes", cid)
 
     # ---------------------------------------------------------------- outgoing webhooks, keys, exports
     def subscribe_webhook(self, who, url, events):

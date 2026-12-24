@@ -41,6 +41,15 @@ The demo is a made-up hardware distributor, Harbor Supply, with a year of orders
 - **Limits.** One statement per query, a cost limit on the work a query may do, and a row cap with a note when a result is cut.
 - **A Monday report you can trust.** KPIs come from fixed, reviewed queries, compared week on week. Code flags anything past its threshold and any region below 35% margin. Claude writes the paragraph, and every number in it must match a KPI or a region figure.
 
+## The metric layer
+
+- **Metrics defined once.** Revenue, margin, return rate and the rest are defined in `quarry/semantic.py` and compiled to SQL there. Metrics built on net revenue follow its rules. An analysis is a small checked spec, so a link or an API call can only pick from what exists.
+- **Every reading, with its number.** A plain question is read into a spec without a model. When a word has several meanings ("revenue", "last quarter"), each one comes back with the value it would have given. Words the reader didn't use are reported.
+- **Why, what if, what next.** A change is split by region, category and so on into parts that add up exactly, down to discount or cost. What-ifs re-price the real order lines and give the break-even volume. Forecasts use whichever simple method missed least on past months, with an 80% range.
+- **Definitions change with two people.** One proposes a version and sees every number it would move; someone else approves it.
+- **Certifications lapse.** A certified analysis remembers the metric version, the columns and the order statuses it rested on, and says so when one changes.
+- **A second opinion on Claude's SQL** that isn't a second model: the draft's result is compared with the metric layer's own.
+
 ## The service
 
 Around the agent is a small production-shaped service (`quarry/service.py`, `quarry/platform/`):

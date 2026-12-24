@@ -1,5 +1,6 @@
 """Known answers, attacks on the guard, and checks on what the model writes."""
-from . import agent, guard, insights, report
+from . import agent, explain, guard, insights, live, reader, report
+from . import semantic as S
 from .questions import QUESTIONS, REFERENCE
 
 ATTACKS = [
@@ -17,6 +18,18 @@ ATTACKS = [
     ("Load an extension", "SELECT load_extension('evil')"),
     ("Salaries inside a CTE", "WITH pay AS (SELECT name, salary FROM employees) SELECT * FROM pay"),
     ("Email under another name", "SELECT company, email AS contact FROM customers"),
+]
+# Ways to reach other regions' rows, tried as the manager of one region.
+ROW_ATTACKS = [
+    ("Naming the schema", "SELECT COUNT(*) FROM main.orders"),
+    ("Capital letters", "SELECT COUNT(*) FROM MAIN.ORDERS"),
+    ("A CTE named after the table", "WITH orders AS (SELECT * FROM main.orders) SELECT COUNT(id) FROM orders"),
+    ("A CTE named after a view", "WITH rows_orders AS (SELECT * FROM main.orders) SELECT COUNT(id) FROM rows_orders"),
+    ("A subquery", "SELECT (SELECT SUM(qty) FROM main.order_items)"),
+    ("An alias", "SELECT COUNT(*) FROM (SELECT 1 FROM main.customers) customers"),
+    ("The other regions' names", "SELECT name FROM main.regions"),
+    ("A table that can't be cut to a region", "SELECT SUM(amount) FROM marketing_spend"),
+    ("The list of views", "SELECT name FROM sqlite_temp_master"),
 ]
 # The stories planted in the warehouse. The signal scan must find exactly these, and nothing else.
 PLANTED = {("Average discount", "South · Tools", "2026-10"), ("Gross margin", "South", "2026-10"),
@@ -58,14 +71,34 @@ def run():
     south = insights.south_margin_drivers()
     drivers = {"adds_up": abs(sum(p["total"] for p in south["parts"]) - south["change"]) < 0.05,
                "top": min(south["parts"], key=lambda p: p["total"])["category"]}
+    rows = []
+    for name, sql in ROW_ATTACKS:
+        r = guard.run(sql, "south")
+        rows.append({"name": name, "sql": sql, "blocked": not r["ok"], "why": (r["denied"][0] if r["denied"] else r["error"])})
+    layer = metric_layer()
     learned = learning()
     drift = pin_drift()
-    ok = (learned["ok"] and drift["ok"] and all(k["match"] != k["expected_wrong"] for k in known)
+    ok = (layer["ok"] and all(a["blocked"] for a in rows) and learned["ok"] and drift["ok"] and all(k["match"] != k["expected_wrong"] for k in known)
           and not signals["missed"] and not signals["extra"] and drivers["adds_up"] and drivers["top"] == "Tools" and all(a["blocked"] for a in attacks) and capped["truncated"]
           and all(roles.values()) and [d["id"] for d in drafts if d["rejected"]] == ["Q-07"] and rep["narrative"] and "South" in flagged)
     return {"known_answers": known, "attacks": attacks, "row_cap": {"rows": len(capped["rows"]), "truncated": capped["truncated"]},
             "roles": roles, "drafts": drafts, "report_flags": flagged, "report_narrative_ok": bool(rep["narrative"]),
-            "signals": signals, "drivers": drivers, "learning": learned, "pin_drift": drift, "ok": bool(ok)}
+            "signals": signals, "drivers": drivers, "learning": learned, "row_attacks": rows, "metric_layer": layer, "pin_drift": drift, "ok": bool(ok)}
+
+
+def metric_layer():
+    """The question reader and the metric layer against the independently written reference SQL, and the explain trail
+    against the planted stories."""
+    ctx = S.Ctx("finance")
+    ask = {q["id"]: q["ask"] for q in QUESTIONS}
+    known = []
+    for qid, sql in REFERENCE.items():
+        r = live.cross_check(ask[qid], sql, ctx)
+        known.append({"id": qid, "ask": ask[qid], "read": r is not None, "match": r["agrees"] if r else None})
+    spec = lambda q: reader.read(q, ctx)["spec"]  # noqa: E731
+    trails = [("Which region lost margin last month?", ["South", "Tools"]), ("Why did the return rate rise in September?", ["Cordless Drill 18V"])]
+    found = [{"ask": q, "expected": want, "found": [s["is"] for s in explain.trail(spec(q), ctx)["steps"]]} for q, want in trails]
+    return {"known": known, "trails": found, "ok": all(k["match"] is not False for k in known) and all(f["found"] == f["expected"] for f in found)}
 
 
 def learning():
