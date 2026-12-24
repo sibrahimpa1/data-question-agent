@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-SQrYdxb0nWUNsSkjGWNOBGRxqT3yvF2EeLIPVF7xr3U=' 'sha256-5lrsv4hZvKyFS0VxGIFkw/C7yVnaxVKvRrbUTOBLyk4=' 'sha256-zOaygIgkvaRN39oUpjShOxU0kJ/+LVRTL82+Jb74Kso=' 'sha256-EE0VIr2j/HM2n8MvvtEOb8Cn+NkNp90fFkVK2oSWz34=' https://cdn.jsdelivr.net 'wasm-unsafe-eval' blob:; worker-src blob:; connect-src https://cdn.jsdelivr.net; style-src 'unsafe-inline'; font-src data:; img-src data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-SQrYdxb0nWUNsSkjGWNOBGRxqT3yvF2EeLIPVF7xr3U=' 'sha256-5lrsv4hZvKyFS0VxGIFkw/C7yVnaxVKvRrbUTOBLyk4=' 'sha256-sgXt9dCB2I3Fkf4zP9JoLnbwMNRV4T4Uze9Vn56bNxo=' 'sha256-YbFNLardR+WSxwkICSIA+0ngtn1vkPQuD1KTHK72ffc=' https://cdn.jsdelivr.net 'wasm-unsafe-eval' blob:; worker-src blob:; connect-src https://cdn.jsdelivr.net; style-src 'unsafe-inline'; font-src data:; img-src data:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="theme-color" content="#2a150c">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%239a3412'/%3E%3Cg transform='translate(5 5) scale(.92)' fill='none' stroke='%23fff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m14 13-8.381 8.38a1 1 0 0 1-3.001-3L11 9.999M15.973 4.027A13 13 0 0 0 5.902 2.373c-1.398.342-1.092 2.158.277 2.601a19.9 19.9 0 0 1 5.822 3.024M16.001 11.999a19.9 19.9 0 0 1 3.024 5.824c.444 1.369 2.26 1.676 2.603.278A13 13 0 0 0 20 8.069'/%3E%3C/g%3E%3C/svg%3E">
@@ -454,7 +454,7 @@ window.Sheets = function (U) {
       if (!U.can("ask")) return h + U.denied("Admins run the service and can't query data", ["marco", "dana"]);
       const certs = (bd.rows || []).filter((r) => r.b.cert), gone = certs.filter((r) => r.why.length).length;
       const top = '<div class="grid g-side even"><section class="card"><div class="card-head">' + chip("Warehouse loads", "database") + '</div><ol class="steps" aria-label="Warehouse loads">' + B.loads.map((l, i) => '<li class="well' + (i < s.load ? " done" : "") + '"><div class="row"><b>' + l.id + "</b>" + (i < s.load ? tag("Loaded", "good", "check") : i === s.load ? tag("Next", "accent") : tag("Waiting")) + '</div><span class="small muted">' + esc(l.what) + "</span></li>").join("") + "</ol></section>" +
-        '<section class="card hero"><span class="badge">' + (gone ? "Needs you" : "Certified") + '</span><p style="font-size:34px;font-weight:600;letter-spacing:-.03em;margin-top:12px">' + (bd.rows ? certs.length - gone + " of " + certs.length : "&nbsp;") + '</p><p style="margin-bottom:18px">' + (gone ? "certified answers still hold" : "certified answers hold") + "</p>" + (next ? '<button class="btn" data-do="load">' + ic("play") + "Run load " + next.id + "</button>" : '<button class="btn" data-do="unload">' + ic("undo-2") + "Start over</button>") + "</section></div>";
+        '<section class="card hero"><span class="badge">' + (gone ? "Needs you" : "Certified") + '</span><p style="font-size:34px;font-weight:600;letter-spacing:-.03em;margin-top:12px">' + (bd.rows ? certs.length - gone + " of " + certs.length : "&nbsp;") + '</p><p style="margin-bottom:18px">' + (gone ? "certified answers still hold" : "certified answers hold") + "</p>" + (next ? '<button class="btn" data-do="load"' + (bd.rows || bd.error ? "" : " disabled") + ">" + ic("play") + "Run load " + next.id + "</button>" : '<button class="btn" data-do="unload">' + ic("undo-2") + "Start over</button>") + "</section></div>";
       if (bd.error) return h + card(U.failed());
       if (!bd.rows) return h + top + card(U.waiting(s.load ? "Running every saved question again" : "Running saved questions"));
       if (!bd.rows.length) return h + top + card(U.state("bookmark", "Nothing saved yet", "", '<a class="btn main-b" href="#/ask">Ask a question</a>'));
@@ -481,7 +481,7 @@ window.Sheets = function (U) {
       (!ok && U.can("certify") && yes ? '<button class="btn sm" data-do="certify" data-v="' + b.id + '">Certify' + (b.cert ? " again" : "") + "</button>" : "") + "</div></article>";
   }
   Object.assign(U.ACT, {
-    load() { const s = S(), to = s.load + 1; s.load = to; U.log("load.applied", B.loads[to - 1].id); board.open(); U.render(); },
+    load() { if (!bd.rows && !bd.error) return; const s = S(), to = s.load + 1; s.load = to; U.log("load.applied", B.loads[to - 1].id); board.open(); U.render(); },
     unload() { const s = S(), old = { load: s.load, layer: s.layer, changes: s.changes }; Object.assign(s, { load: 0, layer: null, changes: [] }); U.save(); board.open(); U.toast("Back to the first warehouse", () => Object.assign(S(), old)); },
     sharing(b) { const x = S().board.find((i) => i.id === b.dataset.v); x.shared = !x.shared; U.log(x.shared ? "analysis.shared" : "analysis.unshared", x.title); U.render(); U.toast(x.shared ? "Shared. Others see what their own role allows." : "Only you can see it now"); },
     unsave(b) { const s = S(), i = s.board.findIndex((x) => x.id === b.dataset.v), [x] = s.board.splice(i, 1); U.log("analysis.removed", x.title); bd.rows = bd.rows.filter((r) => r.b.id !== x.id); U.render(); U.toast("Removed from the board", () => S().board.splice(i, 0, x)); },
@@ -508,7 +508,12 @@ window.Sheets = function (U) {
       if (METRIC[want]) mt.sel = want;
       mt.edit = mt.impact = mt.all = null;
       if (!U.can("ask")) return U.render();
-      get(mt, async () => { const [m, t] = await Promise.all([call("metrics", {}), call("trends", {})]); mt.trends = t.items; mt.all = m; });
+      get(mt, async () => { const [m, t] = await Promise.all([call("metrics", {}), call("trends", {})]); mt.trends = t.items; mt.all = m;
+        const c = S().changes.find((x) => x.status === "proposed");
+        if (c && c.load !== S().load) {        // the warehouse moved on since it was proposed, and with it what the change would do
+          const r = await call("impact", { metric: "revenue", rules: c.rules, specs: S().board.filter((b) => b.shared || b.owner === c.by).map((b) => b.spec) });
+          if (r.rows) { c.impact = r; c.load = S().load; U.save(); }
+        } });
     },
     html() {
       let h = head("Metrics", mt.all ? mt.all.period : "");
@@ -563,8 +568,8 @@ window.Sheets = function (U) {
     pickmetric(b) { mt.sel = b.dataset.v; mt.edit = null; U.render(); if (matchMedia("(max-width:1100px)").matches) { const el = U.$(".panel"); el.scrollIntoView({ block: "start" }); el.focus({ preventScroll: true }); } },
     editmetric() { const r = mt.all.items.find((x) => x.id === "revenue").rules; mt.edit = { statuses: (r.statuses || mt.all.statuses).slice(), exclude: JSON.parse(JSON.stringify(r.exclude || {})) }; mt.impact = null; mt.note = ""; U.render(); },
     noedit() { mt.edit = mt.impact = null; U.render(); },
-    impact() { mt.impact = "wait"; const specs = S().board.filter((b) => b.shared || b.owner === S().me).map((b) => b.spec); get(mt, async () => { mt.impact = await call("impact", { metric: "revenue", rules: mt.edit, specs }); }); },
-    propose() { const x = mt.impact; S().changes.push({ v: x.to, from: x.from, rules: x.rules, by: S().me, note: mt.note.trim().replace(/\.$/, ""), impact: x, status: "proposed" }); U.log("metric.proposed", "Net revenue, version " + x.to); mt.edit = mt.impact = null; U.render(); scrollTo(0, 0); },
+    impact() { mt.impact = "wait"; const specs = S().board.filter((b) => b.shared || b.owner === S().me).map((b) => b.spec); const asked = JSON.stringify(mt.edit); get(mt, async () => { const r = await call("impact", { metric: "revenue", rules: JSON.parse(asked), specs }); if (JSON.stringify(mt.edit) === asked) mt.impact = r; }); },
+    propose() { const x = mt.impact; S().changes.push({ v: x.to, from: x.from, rules: x.rules, by: S().me, note: mt.note.trim().replace(/\.$/, ""), impact: x, load: S().load, status: "proposed" }); U.log("metric.proposed", "Net revenue, version " + x.to); mt.edit = mt.impact = null; U.render(); scrollTo(0, 0); },
     approve() {
       const s = S(), c = s.changes.find((x) => x.status === "proposed"), old = s.layer;
       c.status = "approved"; c.approved_by = s.me; s.layer = { revenue: { v: c.v, rules: c.rules } };
@@ -731,7 +736,15 @@ window.Sheets = function (U) {
   const KEY = "quarry.v3", FIRST = "Which region lost margin last month?";
   const fresh = () => ({ me: "marco", load: 0, layer: null, changes: [], classes: { "orders.coupon_code": "quarantined", "customers.tax_id": "quarantined" }, board: JSON.parse(JSON.stringify(B.board)), log: [], work: {} });
   let S = fresh();
-  try { const old = JSON.parse(localStorage.getItem(KEY)); if (old && old.board && D.people.some((p) => p.id === old.me)) S = Object.assign(fresh(), old); } catch (e) { /* a blocked or broken store: start fresh */ }
+  try { S = sound(JSON.parse(localStorage.getItem(KEY))); } catch (e) { /* a blocked or broken store: start fresh */ }
+  /* The store belongs to the browser, not to this tab, and may have been written by an older page: keep what makes sense. */
+  function sound(o) {
+    if (!o || typeof o !== "object" || !D.people.some((p) => p.id === o.me)) return fresh();
+    const f = fresh(), list = (v, ok, or) => Array.isArray(v) ? v.filter((x) => x && typeof x === "object" && ok(x)) : or;
+    return { me: o.me, load: Number.isInteger(o.load) ? Math.max(0, Math.min(B.loads.length, o.load)) : 0, layer: o.layer && o.layer.revenue && o.layer.revenue.rules ? o.layer : null,
+      changes: list(o.changes, (c) => c.rules && c.impact && Array.isArray(c.impact.rows) && c.status, []), classes: Object.assign(f.classes, o.classes),
+      board: list(o.board, (b) => b.id && b.spec && Array.isArray(b.spec.by) && b.spec.where && b.title, f.board), log: list(o.log, (l) => l.who && l.action, []), work: Object.assign({}, o.work) };
+  }
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* private window */ } };
 
   const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";");
@@ -893,6 +906,7 @@ window.Sheets = function (U) {
     A.lens = p.get("lens") || (p.get("why") ? "why" : "result");
     $("#q").value = view.p.toString() ? A.q || "" : "";
     if (!can("ask")) return;
+    A.ctx = Engine.text(ctx());
     const op = spec ? "open" : "ask", args = spec ? Object.assign({ spec }, keepSlots ? { slots: keepSlots } : {}) : { question: A.q };
     if (!Engine.saved(op, Object.assign({ ctx: ctx() }, args))) render();
     try {
@@ -1199,7 +1213,7 @@ window.Sheets = function (U) {
   const ACT = {
     undo() { const f = undo; clearToast(); if (f) { f(); save(); route(); } },
     again() { route(); },
-    be(b) { S.me = b.dataset.v; clearToast(); save(); route(); },
+    be(b) { S.me = b.dataset.v; U.lapsed = 0; clearToast(); save(); route(); },
     q(b) { location.hash = "#/ask?" + new URLSearchParams({ q: b.dataset.v }); },
     spec(b) { A.slots = null; location.hash = link(JSON.parse(b.dataset.v), b.dataset.l ? { lens: b.dataset.l } : {}); },
     tok(b) { tokenMenu(b, b.dataset.v); },
@@ -1363,6 +1377,12 @@ window.Sheets = function (U) {
   const hint = (e) => { const t = e.target.closest && e.target.closest("[data-tip]"); if (t && t.dataset.tip) { const r = t.getBoundingClientRect(); tip(t.dataset.tip, e.type === "focusin" ? r.left : e.clientX, e.type === "focusin" ? r.top : e.clientY); } else if (!(e.target.closest && e.target.closest("[data-plot]"))) tip(); };
   document.addEventListener("pointermove", hint);
   document.addEventListener("focusin", hint);
+  addEventListener("storage", (e) => {        // another tab changed the board or a definition: take that over, but stay the same person
+    if (e.key !== KEY || !e.newValue) return;
+    try { S = Object.assign(sound(JSON.parse(e.newValue)), { me: S.me }); } catch (x) { return; }
+    clearToast();
+    if (view.name === "board" || view.name === "ask" && Engine.text(ctx()) !== A.ctx) route(); else render();
+  });
   addEventListener("scroll", () => { close(); tip(); }, { passive: true });
   let resizing = 0;
   addEventListener("resize", () => { close(); clearTimeout(resizing); resizing = setTimeout(drawAll, 80); });

@@ -45,7 +45,7 @@ window.Sheets = function (U) {
       if (!U.can("ask")) return h + U.denied("Admins run the service and can't query data", ["marco", "dana"]);
       const certs = (bd.rows || []).filter((r) => r.b.cert), gone = certs.filter((r) => r.why.length).length;
       const top = '<div class="grid g-side even"><section class="card"><div class="card-head">' + chip("Warehouse loads", "database") + '</div><ol class="steps" aria-label="Warehouse loads">' + B.loads.map((l, i) => '<li class="well' + (i < s.load ? " done" : "") + '"><div class="row"><b>' + l.id + "</b>" + (i < s.load ? tag("Loaded", "good", "check") : i === s.load ? tag("Next", "accent") : tag("Waiting")) + '</div><span class="small muted">' + esc(l.what) + "</span></li>").join("") + "</ol></section>" +
-        '<section class="card hero"><span class="badge">' + (gone ? "Needs you" : "Certified") + '</span><p style="font-size:34px;font-weight:600;letter-spacing:-.03em;margin-top:12px">' + (bd.rows ? certs.length - gone + " of " + certs.length : "&nbsp;") + '</p><p style="margin-bottom:18px">' + (gone ? "certified answers still hold" : "certified answers hold") + "</p>" + (next ? '<button class="btn" data-do="load">' + ic("play") + "Run load " + next.id + "</button>" : '<button class="btn" data-do="unload">' + ic("undo-2") + "Start over</button>") + "</section></div>";
+        '<section class="card hero"><span class="badge">' + (gone ? "Needs you" : "Certified") + '</span><p style="font-size:34px;font-weight:600;letter-spacing:-.03em;margin-top:12px">' + (bd.rows ? certs.length - gone + " of " + certs.length : "&nbsp;") + '</p><p style="margin-bottom:18px">' + (gone ? "certified answers still hold" : "certified answers hold") + "</p>" + (next ? '<button class="btn" data-do="load"' + (bd.rows || bd.error ? "" : " disabled") + ">" + ic("play") + "Run load " + next.id + "</button>" : '<button class="btn" data-do="unload">' + ic("undo-2") + "Start over</button>") + "</section></div>";
       if (bd.error) return h + card(U.failed());
       if (!bd.rows) return h + top + card(U.waiting(s.load ? "Running every saved question again" : "Running saved questions"));
       if (!bd.rows.length) return h + top + card(U.state("bookmark", "Nothing saved yet", "", '<a class="btn main-b" href="#/ask">Ask a question</a>'));
@@ -72,7 +72,7 @@ window.Sheets = function (U) {
       (!ok && U.can("certify") && yes ? '<button class="btn sm" data-do="certify" data-v="' + b.id + '">Certify' + (b.cert ? " again" : "") + "</button>" : "") + "</div></article>";
   }
   Object.assign(U.ACT, {
-    load() { const s = S(), to = s.load + 1; s.load = to; U.log("load.applied", B.loads[to - 1].id); board.open(); U.render(); },
+    load() { if (!bd.rows && !bd.error) return; const s = S(), to = s.load + 1; s.load = to; U.log("load.applied", B.loads[to - 1].id); board.open(); U.render(); },
     unload() { const s = S(), old = { load: s.load, layer: s.layer, changes: s.changes }; Object.assign(s, { load: 0, layer: null, changes: [] }); U.save(); board.open(); U.toast("Back to the first warehouse", () => Object.assign(S(), old)); },
     sharing(b) { const x = S().board.find((i) => i.id === b.dataset.v); x.shared = !x.shared; U.log(x.shared ? "analysis.shared" : "analysis.unshared", x.title); U.render(); U.toast(x.shared ? "Shared. Others see what their own role allows." : "Only you can see it now"); },
     unsave(b) { const s = S(), i = s.board.findIndex((x) => x.id === b.dataset.v), [x] = s.board.splice(i, 1); U.log("analysis.removed", x.title); bd.rows = bd.rows.filter((r) => r.b.id !== x.id); U.render(); U.toast("Removed from the board", () => S().board.splice(i, 0, x)); },
@@ -99,7 +99,12 @@ window.Sheets = function (U) {
       if (METRIC[want]) mt.sel = want;
       mt.edit = mt.impact = mt.all = null;
       if (!U.can("ask")) return U.render();
-      get(mt, async () => { const [m, t] = await Promise.all([call("metrics", {}), call("trends", {})]); mt.trends = t.items; mt.all = m; });
+      get(mt, async () => { const [m, t] = await Promise.all([call("metrics", {}), call("trends", {})]); mt.trends = t.items; mt.all = m;
+        const c = S().changes.find((x) => x.status === "proposed");
+        if (c && c.load !== S().load) {        // the warehouse moved on since it was proposed, and with it what the change would do
+          const r = await call("impact", { metric: "revenue", rules: c.rules, specs: S().board.filter((b) => b.shared || b.owner === c.by).map((b) => b.spec) });
+          if (r.rows) { c.impact = r; c.load = S().load; U.save(); }
+        } });
     },
     html() {
       let h = head("Metrics", mt.all ? mt.all.period : "");
@@ -154,8 +159,8 @@ window.Sheets = function (U) {
     pickmetric(b) { mt.sel = b.dataset.v; mt.edit = null; U.render(); if (matchMedia("(max-width:1100px)").matches) { const el = U.$(".panel"); el.scrollIntoView({ block: "start" }); el.focus({ preventScroll: true }); } },
     editmetric() { const r = mt.all.items.find((x) => x.id === "revenue").rules; mt.edit = { statuses: (r.statuses || mt.all.statuses).slice(), exclude: JSON.parse(JSON.stringify(r.exclude || {})) }; mt.impact = null; mt.note = ""; U.render(); },
     noedit() { mt.edit = mt.impact = null; U.render(); },
-    impact() { mt.impact = "wait"; const specs = S().board.filter((b) => b.shared || b.owner === S().me).map((b) => b.spec); get(mt, async () => { mt.impact = await call("impact", { metric: "revenue", rules: mt.edit, specs }); }); },
-    propose() { const x = mt.impact; S().changes.push({ v: x.to, from: x.from, rules: x.rules, by: S().me, note: mt.note.trim().replace(/\.$/, ""), impact: x, status: "proposed" }); U.log("metric.proposed", "Net revenue, version " + x.to); mt.edit = mt.impact = null; U.render(); scrollTo(0, 0); },
+    impact() { mt.impact = "wait"; const specs = S().board.filter((b) => b.shared || b.owner === S().me).map((b) => b.spec); const asked = JSON.stringify(mt.edit); get(mt, async () => { const r = await call("impact", { metric: "revenue", rules: JSON.parse(asked), specs }); if (JSON.stringify(mt.edit) === asked) mt.impact = r; }); },
+    propose() { const x = mt.impact; S().changes.push({ v: x.to, from: x.from, rules: x.rules, by: S().me, note: mt.note.trim().replace(/\.$/, ""), impact: x, load: S().load, status: "proposed" }); U.log("metric.proposed", "Net revenue, version " + x.to); mt.edit = mt.impact = null; U.render(); scrollTo(0, 0); },
     approve() {
       const s = S(), c = s.changes.find((x) => x.status === "proposed"), old = s.layer;
       c.status = "approved"; c.approved_by = s.me; s.layer = { revenue: { v: c.v, rules: c.rules } };

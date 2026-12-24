@@ -26,7 +26,7 @@ jobs:
           node-version: "20"
       - run: pip install -r requirements.txt
       - name: Pyodide, for the browser engine check
-        run: npm install --no-save --prefix tests pyodide@0.27.7
+        run: npm install --no-save --prefix tests pyodide@0.27.7 jsdom@24.1.3
       - name: Tests (guard, roles, charts, number checks, signals, drivers, report, site data, browser engine = CPython)
         env:
           QUARRY_REQUIRE_ENGINE: "1"

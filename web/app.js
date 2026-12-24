@@ -5,7 +5,15 @@
   const KEY = "quarry.v3", FIRST = "Which region lost margin last month?";
   const fresh = () => ({ me: "marco", load: 0, layer: null, changes: [], classes: { "orders.coupon_code": "quarantined", "customers.tax_id": "quarantined" }, board: JSON.parse(JSON.stringify(B.board)), log: [], work: {} });
   let S = fresh();
-  try { const old = JSON.parse(localStorage.getItem(KEY)); if (old && old.board && D.people.some((p) => p.id === old.me)) S = Object.assign(fresh(), old); } catch (e) { /* a blocked or broken store: start fresh */ }
+  try { S = sound(JSON.parse(localStorage.getItem(KEY))); } catch (e) { /* a blocked or broken store: start fresh */ }
+  /* The store belongs to the browser, not to this tab, and may have been written by an older page: keep what makes sense. */
+  function sound(o) {
+    if (!o || typeof o !== "object" || !D.people.some((p) => p.id === o.me)) return fresh();
+    const f = fresh(), list = (v, ok, or) => Array.isArray(v) ? v.filter((x) => x && typeof x === "object" && ok(x)) : or;
+    return { me: o.me, load: Number.isInteger(o.load) ? Math.max(0, Math.min(B.loads.length, o.load)) : 0, layer: o.layer && o.layer.revenue && o.layer.revenue.rules ? o.layer : null,
+      changes: list(o.changes, (c) => c.rules && c.impact && Array.isArray(c.impact.rows) && c.status, []), classes: Object.assign(f.classes, o.classes),
+      board: list(o.board, (b) => b.id && b.spec && Array.isArray(b.spec.by) && b.spec.where && b.title, f.board), log: list(o.log, (l) => l.who && l.action, []), work: Object.assign({}, o.work) };
+  }
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* private window */ } };
 
   const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";");
@@ -167,6 +175,7 @@
     A.lens = p.get("lens") || (p.get("why") ? "why" : "result");
     $("#q").value = view.p.toString() ? A.q || "" : "";
     if (!can("ask")) return;
+    A.ctx = Engine.text(ctx());
     const op = spec ? "open" : "ask", args = spec ? Object.assign({ spec }, keepSlots ? { slots: keepSlots } : {}) : { question: A.q };
     if (!Engine.saved(op, Object.assign({ ctx: ctx() }, args))) render();
     try {
@@ -473,7 +482,7 @@
   const ACT = {
     undo() { const f = undo; clearToast(); if (f) { f(); save(); route(); } },
     again() { route(); },
-    be(b) { S.me = b.dataset.v; clearToast(); save(); route(); },
+    be(b) { S.me = b.dataset.v; U.lapsed = 0; clearToast(); save(); route(); },
     q(b) { location.hash = "#/ask?" + new URLSearchParams({ q: b.dataset.v }); },
     spec(b) { A.slots = null; location.hash = link(JSON.parse(b.dataset.v), b.dataset.l ? { lens: b.dataset.l } : {}); },
     tok(b) { tokenMenu(b, b.dataset.v); },
@@ -637,6 +646,12 @@
   const hint = (e) => { const t = e.target.closest && e.target.closest("[data-tip]"); if (t && t.dataset.tip) { const r = t.getBoundingClientRect(); tip(t.dataset.tip, e.type === "focusin" ? r.left : e.clientX, e.type === "focusin" ? r.top : e.clientY); } else if (!(e.target.closest && e.target.closest("[data-plot]"))) tip(); };
   document.addEventListener("pointermove", hint);
   document.addEventListener("focusin", hint);
+  addEventListener("storage", (e) => {        // another tab changed the board or a definition: take that over, but stay the same person
+    if (e.key !== KEY || !e.newValue) return;
+    try { S = Object.assign(sound(JSON.parse(e.newValue)), { me: S.me }); } catch (x) { return; }
+    clearToast();
+    if (view.name === "board" || view.name === "ask" && Engine.text(ctx()) !== A.ctx) route(); else render();
+  });
   addEventListener("scroll", () => { close(); tip(); }, { passive: true });
   let resizing = 0;
   addEventListener("resize", () => { close(); clearTimeout(resizing); resizing = setTimeout(drawAll, 80); });

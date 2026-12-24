@@ -37,7 +37,7 @@ python -m quarry ask "Return rate for tools, last three months" --as sales
 python -m quarry eval
 python -m quarry site                                   # rebuild the demo page
 pip install -r requirements.txt && python -m pytest -q
-npm install --no-save --prefix tests pyodide@0.27.7     # optional: check the browser engine against CPython
+npm install --no-save --prefix tests pyodide@0.27.7 jsdom@24.1.3   # optional: tests of the browser engine and the page
 ```
 
 As a service:
