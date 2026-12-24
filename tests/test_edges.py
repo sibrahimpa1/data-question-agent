@@ -1,7 +1,7 @@
 """What goes wrong on the second day: a load that arrives out of order, a question asked again after the data moved,
 a crash between two writes, an empty result, a pin longer than a screen, a name nobody should be able to guess."""
-import sqlite3
 import shutil
+import sqlite3
 
 import pytest
 
@@ -45,6 +45,15 @@ def test_a_question_asked_again_after_a_load_gets_the_new_number():
     now = s.s.get("answers", s.jobs.get(again["id"])["payload"]["key"])
     assert now["verified_by"] == "ravi" and now["result"] != before["result"]
     assert s.ask("marco", TOTAL, DAY)["duplicate"] is True       # and still once while nothing has changed
+
+
+def test_answer_keys_do_not_depend_on_where_the_files_are():
+    keys = []
+    for _ in range(2):                                  # each service keeps its warehouses in a folder of its own
+        s, clock = make()
+        load(s, clock, "L-0861")
+        keys.append(s.jobs.get(s.ask("marco", TOTAL, DAY)["id"])["payload"]["key"])
+    assert keys[0] == keys[1]
 
 
 def test_a_question_that_failed_can_be_asked_again():

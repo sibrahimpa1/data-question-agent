@@ -276,7 +276,7 @@ class Service:
         """What today's answer rests on: the last load, a correction, the definitions and the column classes. When one of
         them changes, the same question is a new one."""
         ver = self.s.get("verified", qkey(question))
-        return key(self.warehouse(), ver and ver["sql"], *[(m, r["v"]) for m, r in sorted(self.layer().items())], *[d["id"] for d in self.s.list("definitions", "applied")],
+        return key((self._last_load() or {}).get("load"), ver and ver["sql"], *[(m, r["v"]) for m, r in sorted(self.layer().items())], *[d["id"] for d in self.s.list("definitions", "applied")],
                    *[(c["table"], c["column"], c["_status"]) for c in self.s.list("columns", limit=1000)])
 
     def _answer(self, p, asked_at=None):
@@ -354,7 +354,7 @@ class Service:
 
     def _queue_scan(self, month, day):
         """Once a day for the same warehouse. Alerts have keys of their own, so a signal that is still there isn't sent again."""
-        return self.jobs.enqueue("signals.scan", {"month": month}, key=f"scan:{month}:{day}:{key(self.warehouse())}")
+        return self.jobs.enqueue("signals.scan", {"month": month}, key=f"scan:{month}:{day}:{(self._last_load() or {}).get('load', '')}")
 
     def _scan(self):
         sent = withheld = 0
@@ -453,8 +453,12 @@ class Service:
     # ---------------------------------------------------------------- warehouse loads
     def warehouse(self):
         """The warehouse as of the last load to be applied, which isn't always the last to arrive (the base file before any)."""
+        last = self._last_load()
+        return Path(last["path"]) if last else guard.ensure_db()
+
+    def _last_load(self):
         done = [x for x in self.s.list("loads", "applied", limit=100000) if x.get("path")]
-        return Path(max(done, key=lambda x: (x.get("n", 0), x.get("applied", 0)))["path"]) if done else guard.ensure_db()
+        return max(done, key=lambda x: (x.get("n", 0), x.get("applied", 0))) if done else None
 
     def load_webhook(self, headers, body: bytes):
         """Signed 'load finished' event from dbt, Fivetran or the ERP: HMAC over '<timestamp>.<body>', within the
