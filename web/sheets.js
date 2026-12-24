@@ -92,7 +92,7 @@ window.Sheets = function (U) {
       const m = mt.all.items.find((x) => x.id === mt.sel), open = S().changes.find((c) => c.status === "proposed");
       if (open && !mt.edit) h += proposal(open);
       h += '<div class="two"><div>' + table(["Metric", ">" + mt.all.period, ">On the month before", "Counts"], mt.all.items.map((x) => '<tr class="' + (x.id === mt.sel ? "sel" : "") + '"><td><button class="lnk" data-do="pickmetric" data-v="' + x.id + '"' + (x.id === mt.sel ? ' aria-current="true"' : "") + ">" + esc(x.name) + '</button></td><td class="r">' + (x.why ? '<span class="soft">Hidden</span>' : "<b>" + num(x.value, x.unit) + "</b>") + '</td><td class="r' + (U.adverse(x.change, x.id) ? " bad" : "") + '">' + delta(x.change, x.unit) + '</td><td class="soft">' + (x.base === x.id ? (x.rules.statuses ? cap(list(x.rules.statuses)) : "Every order") : "As " + esc(METRIC[x.base].name)) + "</td></tr>")) + "</div>";
-      return h + '<div class="panel">' + (mt.edit ? editor() : detail(m)) + "</div></div>";
+      return h + '<div class="panel" tabindex="-1">' + (mt.edit ? editor() : detail(m)) + "</div></div>";
     },
     change(t) {
       if (t.id === "note") { mt.note = t.value; return; }
@@ -128,11 +128,11 @@ window.Sheets = function (U) {
   const impactTable = (x) => table([x.period, ">Version " + x.from, ">Version " + x.to, ">Change"], x.rows.filter((r) => !r.refused && r.change).map((r) => "<tr><td>" + (r.saved ? "On the board: " : "") + esc(r.title) + '</td><td class="r">' + num(r.before, r.unit) + '</td><td class="r"><b>' + num(r.after, r.unit) + '</b></td><td class="r">' + delta(r.change, r.unit) + "</td></tr>"));
   function proposal(c) {
     const own = c.by === S().me, other = c.by === "ravi" ? "marco" : "ravi";
-    return '<section class="fail" style="max-width:none;margin-bottom:32px;border-color:#111"><h2>Version ' + c.v + " of Net revenue is waiting for approval</h2><p>" + esc(person(c.by).name) + " proposes to count " + esc(counts(c.rules).toLowerCase()) + "." + (c.note ? " " + esc(c.note) + "." : "") + "</p>" +
+    return '<section class="fail" style="max-width:none;margin-bottom:32px;border-color:var(--ink)"><h2>Version ' + c.v + " of Net revenue is waiting for approval</h2><p>" + esc(person(c.by).name) + " proposes to count " + esc(counts(c.rules).toLowerCase()) + "." + (c.note ? " " + esc(c.note) + "." : "") + "</p>" +
       '<div class="row">' + (!U.can("metrics.approve") ? '<span class="soft">Finance and analysts decide on this.</span>' : own ? '<span class="soft">Someone else has to approve your change.</span><button class="btn main" data-do="be" data-v="' + other + '">Open as ' + esc(person(other).name) + '</button><button class="btn" data-do="reject">Withdraw</button>' : '<button class="btn main" data-do="approve">Approve</button><button class="btn" data-do="reject">Reject</button>') + "</div>" + (U.can("metrics.approve") ? '<div style="width:100%;max-width:720px;margin-top:8px">' + impactTable(c.impact) + "</div>" : "") + "</section>";
   }
   Object.assign(U.ACT, {
-    pickmetric(b) { mt.sel = b.dataset.v; mt.edit = null; U.render(); if (matchMedia("(max-width:1100px)").matches) U.$(".panel").scrollIntoView({ block: "start" }); },
+    pickmetric(b) { mt.sel = b.dataset.v; mt.edit = null; U.render(); if (matchMedia("(max-width:1100px)").matches) { const el = U.$(".panel"); el.scrollIntoView({ block: "start" }); el.focus({ preventScroll: true }); } },
     editmetric() { const r = mt.all.items.find((x) => x.id === "revenue").rules; mt.edit = { statuses: (r.statuses || mt.all.statuses).slice(), exclude: JSON.parse(JSON.stringify(r.exclude || {})) }; mt.impact = null; mt.note = ""; U.render(); },
     noedit() { mt.edit = mt.impact = null; U.render(); },
     impact() { mt.impact = "wait"; const specs = S().board.filter((b) => b.shared || b.owner === S().me).map((b) => b.spec); get(mt, async () => { mt.impact = await call("impact", { metric: "revenue", rules: mt.edit, specs }); }); },
