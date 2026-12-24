@@ -3,6 +3,8 @@ on:
   push:
     branches: [main]
   pull_request:
+permissions:
+  contents: read
 jobs:
   test:
     strategy:
@@ -43,3 +45,18 @@ jobs:
           print('first difference at', i, '\\ncommitted:', a[i-300:i+300], '\\nrebuilt:  ', b[i-300:i+300]) if a != b else None
           "
           diff -q /tmp/site.html site/index.html
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t quarry .
+      - name: Starts as a non-root user, answers health checks, takes API keys only
+        run: |
+          docker run -d --name q --read-only --tmpfs /tmp --cap-drop ALL -v qvar:/app/var -e QUARRY_LOAD_SECRET=ci-secret-ci-secret -p 8000:8000 quarry
+          for i in $(seq 30); do curl -fs localhost:8000/api/ready && break; sleep 1; done
+          test "$(docker exec q id -u)" = 10001
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'X-User: lena' localhost:8000/api/pins)" = 401
+          KEY=$(docker exec q python -m quarry key ravi ci 2>/dev/null)
+          curl -fs -X POST -H "X-API-Key: $KEY" -H 'content-type: application/json' -d '{"question":"Revenue by month this year"}' localhost:8000/api/ask | grep -q '"_status":"answer"'
+          docker exec q python -m quarry worker --once
+          docker stop -t 25 q && test "$(docker inspect -f '{{.State.ExitCode}}' q)" = 0

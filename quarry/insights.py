@@ -33,12 +33,14 @@ FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.status='completed'
     ("Cancellation rate", """SELECT channel, substr(order_date,1,7), 100.0*SUM(status='cancelled')/COUNT(*), COUNT(*)
 FROM orders GROUP BY 1,2""", "%", 4.0, 100, "Q-10"),
 ]
+BY_REGION = {"Average discount", "Gross margin"}
+COST = {"Gross margin"}          # built on unit cost
 Z = 4.0
 MONTHS = 2  # how many of the latest months to watch
 
 
-def _q(sql):
-    r = guard.run(sql, "finance")
+def _q(sql, db=None):
+    r = guard.run(sql, "finance", db=db or guard.DB, policy=dict(guard.POLICY, max_rows=20_000))
     assert r["ok"], r
     return r["rows"]
 
@@ -49,11 +51,11 @@ def month_name(m):
             "October", "November", "December"][int(mm) - 1] + " " + y
 
 
-def scan():
+def scan(db=None):
     signals = []
     for name, sql, unit, min_abs, min_vol, ask in FAMILIES:
         series = {}
-        for seg, m, v, vol in _q(sql):
+        for seg, m, v, vol in _q(sql, db):
             series.setdefault(seg, {})[m] = (v, vol)
         for seg, pts in series.items():
             months = sorted(pts)
@@ -76,7 +78,7 @@ def scan():
                         "usual": round(med, 1), "z": round(z, 1), "direction": "up" if up else "down", "unit": unit,
                         "text": f"{name} for {seg} {'rose' if up else 'fell'} to {val} in {month_name(m)}, against a usual {usual}.",
                         "history": [[x, round(pts[x][0], 2)] for x in months[-13:]], "ask": ask,
-                        "region": seg.split(" · ")[0] if name != "Return rate" else None})
+                        "region": seg.split(" · ")[0] if name in BY_REGION else None})
     signals.sort(key=lambda s: -abs(s["z"]))
     for i, s in enumerate(signals):
         s["id"] = f"S-{i + 1:02d}"
@@ -85,11 +87,11 @@ def scan():
     return signals
 
 
-def drivers(a, b, dim="r.name", where="1=1", label="region"):
+def drivers(a, b, dim="r.name", where="1=1", label="region", db=None):
     """Margin change from period a to period b (each a (from, to) date pair), split by `dim`."""
     def per(rng):
         rows = _q(f"""SELECT {dim}, SUM({REV}), SUM({PROFIT}) {BASE}
-WHERE o.status='completed' AND o.order_date BETWEEN '{rng[0]}' AND '{rng[1]}' AND {where} GROUP BY 1""")
+WHERE o.status='completed' AND o.order_date BETWEEN '{rng[0]}' AND '{rng[1]}' AND {where} GROUP BY 1""", db)
         tot = sum(r[1] for r in rows)
         return {r[0]: (r[1] / tot, r[2] / r[1]) for r in rows}, sum(r[2] for r in rows) / tot
     pa, ma = per(a)

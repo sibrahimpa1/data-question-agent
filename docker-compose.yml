@@ -1,17 +1,24 @@
+x-quarry: &quarry
+  build: .
+  env_file:
+    - path: .env.example
+    - path: .env
+      required: false
+  volumes: ["quarry-var:/app/var"]
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
 services:
   quarry:
-    build: .
-    ports: ["8005:8000"]
-    env_file:
-      - path: .env.example
-      - path: .env
-        required: false
-    volumes: ["./var:/app/var"]
+    <<: *quarry
+    ports: ["127.0.0.1:8005:8000"]
   worker:
-    build: .
+    <<: *quarry
     command: ["python", "-m", "quarry", "worker"]
-    env_file:
-      - path: .env.example
-      - path: .env
-        required: false
-    volumes: ["./var:/app/var"]
+    stop_grace_period: 30s
+    healthcheck:
+      disable: true
+volumes:
+  quarry-var:

@@ -77,6 +77,7 @@ def run_all():
         item = {"id": q["id"], "ask": q["ask"], "followups": q["followups"], "by_role": {}, "reference": checks.get(q["id"])}
         for role in ROLES:
             r = agent.ask(q["ask"], role)
+            (r.get("result") or {}).pop("work", None)       # counted by SQLite, so it differs a little between builds
             if r.get("result") and r["result"]["ok"]:
                 r["provenance"] = provenance(r["answer"], r["result"])
                 r["result"]["rows"] = r["result"]["rows"][:120]

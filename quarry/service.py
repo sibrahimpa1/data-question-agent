@@ -21,21 +21,25 @@ background jobs, with roles and a hash-chained audit log.
 """
 from __future__ import annotations
 
+import calendar
 import copy
 import csv
 import hashlib
-import hmac
+import http.client
 import io
 import json
 import logging
 import os
 import re
+import sqlite3
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 from . import agent, guard, insights, learn, pins, report, warehouse
-from .platform.access import ApiKeys, RateLimit, WebhookLog, event_id, sign
+from .platform import net
+from .platform.access import ApiKeys, RateLimit, WebhookLog, same, sign
 from .platform.adapters import Mock
 from .platform.audit import Audit
 from .platform.auth import Forbidden, Roles
@@ -46,6 +50,7 @@ log = logging.getLogger("quarry")
 
 USERS = {"marco": {"name": "Marco Bell", "role": "Finance", "data": "finance"},
          "dana": {"name": "Dana Ortiz", "role": "Sales", "data": "sales"},
+         "priya": {"name": "Priya Nair", "role": "Sales", "data": "south"},
          "ravi": {"name": "Ravi Shah", "role": "Analyst", "data": "finance"},
          "lena": {"name": "Lena Kovac", "role": "Admin", "data": "sales"}}
 PERMISSIONS = {
@@ -56,11 +61,14 @@ PERMISSIONS = {
     "read": ["Finance", "Sales", "Analyst", "Admin"],
     "pin": ["Finance", "Sales", "Analyst"], "answers.review": ["Analyst"], "definitions.apply": ["Analyst"],
     "keys.manage": ["Admin"], "webhooks.manage": ["Admin"], "export": ["Finance", "Analyst", "Admin"],
+    "ops.read": ["Analyst", "Admin"],
 }
+DEMO_SECRET = "demo-load-secret-0001"      # only good for the demo: a real service refuses loads signed with it
 DEFAULT_SETTINGS = {"signals_channel": "#revenue-signals", "report_day": "Monday 07:00", "max_rows": guard.POLICY["max_rows"],
                     "report_recipients": [["marco", "email"], ["dana", "email"], ["ravi", "slack"], ["jo.reyes", "email"]],
-                    "pin_change_pct": 2.0, "rate_per_minute": 60, "webhook_tolerance_seconds": 300, "load_secret": os.environ.get("QUARRY_LOAD_SECRET") or "demo-load-secret-0001"}
-RANGES = {"max_rows": (10, 5000), "pin_change_pct": (0.1, 50.0), "rate_per_minute": (5, 6000), "webhook_tolerance_seconds": (30, 3600)}
+                    "pin_change_pct": 2.0, "daily_work": 300_000_000, "rate_per_minute": 60, "webhook_tolerance_seconds": 300, "load_secret": os.environ.get("QUARRY_LOAD_SECRET") or DEMO_SECRET}
+RANGES = {"max_rows": (10, 5000), "pin_change_pct": (0.1, 50.0), "rate_per_minute": (5, 6000), "webhook_tolerance_seconds": (30, 3600),
+          "daily_work": (3_000_000, 10_000_000_000)}
 SECRETS = {"load_secret"}
 WEBHOOK_EVENTS = ("pin.changed", "pin.paused", "column.quarantined", "definition.applied")
 CLASSES = {"allowed": "Readable by every role", "finance": "Finance roles only", "pii": "Personal data: refused for everyone"}
@@ -69,6 +77,17 @@ ENV = {"Warehouse (Snowflake)": ["SNOWFLAKE_ACCOUNT", "SNOWFLAKE_USER", "SNOWFLA
 # What the warehouse's information_schema lists today: two columns the policy has never seen.
 NEW_COLUMNS = [("customers", "tax_id", "TEXT"), ("orders", "coupon_code", "TEXT")]
 SENT = re.compile(r"(?<=\.)\s+(?=[A-Z])")
+DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+MAX_QUESTION = 500
+
+
+class OverBudget(ValueError):
+    """The caller has used up today's share of the warehouse."""
+
+
+def csv_cell(v):
+    """Spreadsheets run a cell that starts with = + - @ as a formula. Text from people and tables is marked as text."""
+    return "'" + v if isinstance(v, str) and v[:1] in "=+-@\t\r" and v[:1] else v
 
 
 def qkey(question):
@@ -82,9 +101,12 @@ def key(*parts):
 class Outbound(Mock):
     """Outgoing webhooks to the team's own URLs. Mock: records each delivery; a URL can be told to fail."""
 
-    def __init__(self, name):
+    def __init__(self, name, send=None):
         super().__init__(name)
-        self.failing, self.log = {}, []
+        self.failing, self.log, self.send = {}, [], send
+
+    def status(self):
+        return dict(super().status(), mode="live" if self.send else "mock")
 
     def call(self, op, **kw):
         url, h = kw.get("url", ""), kw.get("headers", {})
@@ -95,7 +117,17 @@ class Outbound(Mock):
             super().call(op, **kw)
             entry.update(ok=False, error=f"{url} answered 503")
             raise ConnectionError(f"{url} answered 503")
-        return super().call(op, **kw)
+        out = super().call(op, **kw)
+        if self.send:
+            try:
+                return self.send(url, kw["body"].encode(), h)
+            except net.Blocked as e:
+                entry.update(ok=False, error=str(e))
+                raise Permanent(str(e))
+            except (OSError, http.client.HTTPException) as e:
+                entry.update(ok=False, error=str(e))
+                raise ConnectionError(str(e))
+        return out
 
 
 class WarehouseMock(Mock):
@@ -114,7 +146,8 @@ class WarehouseMock(Mock):
 
 
 class Service:
-    def __init__(self, store=None, token=None, allow_user_header=True):
+    def __init__(self, store=None, token=None, allow_user_header=True, demo=True):
+        self.demo = demo
         self.s = store or Store()
         self.audit = Audit(self.s)
         self.jobs = Jobs(self.s, self.audit, base_delay=60)
@@ -123,9 +156,11 @@ class Service:
         workdir = os.path.dirname(os.path.abspath(self.s.path)) if self.s.path != ":memory:" else tempfile.mkdtemp(prefix="quarry-")
         self.adapters = {"Warehouse (Snowflake)": WarehouseMock("Warehouse (Snowflake)", known, workdir),
                          "Claude": Mock("Claude (recorded SQL and answers)"), "Slack": Mock("Slack"), "Email": Mock("Email"),
-                         "Outgoing webhooks": Outbound("Outgoing webhooks")}
+                         "Outgoing webhooks": Outbound("Outgoing webhooks", None if demo else net.post)}
+        if len(DEFAULT_SETTINGS["load_secret"]) < 16:
+            raise ValueError("QUARRY_LOAD_SECRET needs at least 16 characters")
         for k, v in DEFAULT_SETTINGS.items():
-            if self.s.setting(k) is None:
+            if self.s.setting(k) in (None, DEMO_SECRET):      # a secret set in the environment later replaces the demo one
                 self.s.set_setting(k, v)
         self.keys = ApiKeys(self.s, self.roles, token=token)
         self.hooks = WebhookLog(self.s)
@@ -146,8 +181,7 @@ class Service:
     # ---------------------------------------------------------------- policy
     @staticmethod
     def _columns():
-        import sqlite3
-        con = sqlite3.connect(f"file:{guard.ensure_db()}?mode=ro", uri=True)
+        con = sqlite3.connect(f"file:{quote(str(guard.ensure_db()))}?mode=ro", uri=True)
         out = [[t, c[1], c[2]] for t in sorted(guard.POLICY["tables"]) for c in con.execute(f"PRAGMA table_info({t})")]
         con.close()
         return out
@@ -156,16 +190,56 @@ class Service:
         """The guard's policy plus every decision about new columns: quarantined ones are denied to
         all roles, finance-only ones to sales, personal data to everyone."""
         p = copy.deepcopy(guard.POLICY)
+        p["max_rows"] = int(self.s.setting("max_rows"))
         for c in self.s.list("columns", limit=1000):
             col = (c["table"], c["column"])
             if c["_status"] in ("quarantined", "pii"):
                 p["pii"].add(col)
             elif c["_status"] == "finance":
-                p["roles"]["sales"]["deny"].add(col)
+                for name, r in p["roles"].items():
+                    if name != "finance":
+                        r["deny"].add(col)
         return p
 
     def sees_cost(self, user):
         return ("products", "unit_cost") not in self.policy()["roles"][USERS[user]["data"]]["deny"]
+
+    @staticmethod
+    def scope(user):
+        """The one region this person is limited to, or None for everyone else."""
+        return guard.POLICY["roles"][USERS[user]["data"]].get("scope")
+
+    # ---------------------------------------------------------------- the daily share of the warehouse
+    def _today(self):
+        return time.strftime("%Y-%m-%d", time.gmtime(self.s.clock()))
+
+    def work_left(self, user):
+        r = self.s.x("SELECT work FROM usage WHERE user_id=? AND day=?", (user, self._today())).fetchone()
+        return int(self.s.setting("daily_work")) - (r["work"] if r else 0)
+
+    def run_as(self, user, sql, dry=False):
+        """Runs SQL as this person, through the guard, and takes the work it did off their daily share."""
+        if not dry and self.work_left(user) <= 0:
+            raise OverBudget("today's query budget is used up; it starts again at midnight UTC")
+        res = guard.run(sql, USERS[user]["data"], db=self.warehouse(), policy=self.policy(), dry=dry)
+        self.charge(user, res["work"])
+        return res
+
+    def charge(self, user, work):
+        if work:
+            self.s.x("INSERT INTO usage VALUES (?,?,?) ON CONFLICT(user_id, day) DO UPDATE SET work=work+excluded.work", (user, self._today(), work))
+
+    def visible(self, who, rec):
+        """A logged answer as `who` may see it. The question and its outcome are shared; the numbers and the SQL only
+        go to people whose own role could have run the query. Admins manage the service and don't read data."""
+        mine, theirs = USERS[who], guard.POLICY["roles"].get(rec.get("role"), {}).get("scope")
+        if rec["user"] == who:
+            ok = guard.may_read(mine["data"], rec.get("touched", []), self.policy())
+        else:
+            ok = mine["role"] != "Admin" and self.scope(who) in (None, theirs) and guard.may_read(mine["data"], rec.get("touched", []), self.policy())
+        if ok:
+            return rec
+        return dict({k: v for k, v in rec.items() if k not in ("answer", "sql", "result", "columns", "held", "why", "check")}, hidden=True)
 
     def _require(self, user, perm):
         try:
@@ -177,6 +251,12 @@ class Service:
     # ---------------------------------------------------------------- questions
     def ask(self, user, question, day):
         self._require(user, "ask")
+        if not isinstance(question, str) or not question.strip():
+            raise ValueError("ask a question")
+        if len(question) > MAX_QUESTION:
+            raise ValueError(f"questions can be up to {MAX_QUESTION} characters")
+        if self.work_left(user) <= 0:
+            raise OverBudget("today's query budget is used up; it starts again at midnight UTC")
         k = "ask:" + key(user, question.strip().lower(), day)
         job = self.jobs.enqueue("question.answer", {"user": user, "question": question, "key": k}, key=k)
         if job["duplicate"]:
@@ -190,6 +270,7 @@ class Service:
         ver = self.s.get("verified", qkey(q))
         r = agent.ask(q, role, policy=self.policy(), db=self.warehouse(), sql=ver["sql"] if ver else None, rewrite=self._definitions_rewrite)
         res = r.get("result") or {}
+        self.charge(user, res.get("work", 0))
         rec = {"key": p["key"], "user": user, "at": asked_at or self.s.clock(), "question": q, "kind": r["kind"], "answer": r.get("answer") or r.get("message"),
                "sql": r.get("sql"), "touched": res.get("touched", []), "rows": len(res.get("rows", [])),
                "columns": res.get("columns", []), "result": res.get("rows", [])[:50], "role": role,
@@ -207,6 +288,8 @@ class Service:
         notes = []
         for d in self.s.list("definitions", "applied"):
             fixed = learn.enforce(sql, d)
+            if not fixed and learn.breaks(sql, d):
+                notes.append(f"{d['text']}, but this query is written in a way the definition can't be added to: check it before using the number")
             if fixed:
                 sql = fixed
                 notes.append(f"{d['text']} (definition applied by {USERS[d['applied_by']]['name']}); the query was changed to follow it")
@@ -218,13 +301,26 @@ class Service:
         limit = max(1, min(int(limit), 200))
         ql = (q or "").strip().lower()
         where = lambda a: (not ql or ql in a["question"].lower()) and (not user or a["user"] == user)  # noqa: E731
-        return self.s.page("answers", status=kind, where=where, limit=limit, offset=max(0, int(offset)))
+        page = self.s.page("answers", status=kind, where=where, limit=limit, offset=max(0, int(offset)))
+        return dict(page, items=[self.visible(who, a) for a in page["items"]])
+
+    def answer(self, who, akey):
+        self._require(who, "read")
+        a = self.s.get("answers", akey)
+        if not a:
+            raise KeyError(akey)
+        return self.visible(who, a)
 
     # ---------------------------------------------------------------- signals
     def subscribe(self, user, channel, target):
         self._require(user, "subscribe")
         if channel not in ("slack", "email"):
             raise ValueError("Channel must be slack or email.")
+        target = target or (self.s.setting("signals_channel") if channel == "slack" else None)
+        if not isinstance(target, str) or not 1 < len(target) <= 200 or any(c < " " for c in target):
+            raise ValueError("Say where to send it.")
+        if channel == "email" and not re.fullmatch(r"[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+", target):
+            raise ValueError("That isn't one email address.")
         self.s.put("subscriptions", user, {"user": user, "channel": channel, "target": target}, status="active")
         self.audit.record(user, "subscription.set", f"user:{user}", {"channel": channel, "target": target}, USERS[user]["role"])
 
@@ -233,14 +329,15 @@ class Service:
         return self.jobs.enqueue("signals.scan", {"month": month}, key=f"scan:{month}")
 
     def _scan(self):
-        cost = set(["Gross margin"])
         sent = withheld = 0
-        for sig in insights.scan():
+        for sig in insights.scan(self.warehouse()):
             self.s.put("signals", sig["id"], {k: sig[k] for k in ("id", "metric", "segment", "month", "text", "z", "related")}, status="found")
             for sub in self.s.list("subscriptions", "active"):
-                if sig["metric"] in cost and not self.sees_cost(sub["user"]):
+                why = "built on unit cost" if sig["metric"] in insights.COST and not self.sees_cost(sub["user"]) else \
+                    f"covers more than {self.scope(sub['user'])}" if self.scope(sub["user"]) not in (None, sig["region"]) else None
+                if why:
                     withheld += 1
-                    self.audit.record("system", "alert.withheld", f"signal:{sig['id']}", {"user": sub["user"], "why": "built on unit cost"})
+                    self.audit.record("system", "alert.withheld", f"signal:{sig['id']}", {"user": sub["user"], "why": why})
                     continue
                 self.jobs.enqueue("alert.send", {"signal": sig["id"], "text": sig["text"], **sub}, key=f"alert:{sig['id']}:{sig['month']}:{sub['user']}")
                 sent += 1
@@ -263,8 +360,11 @@ class Service:
         return self.jobs.enqueue("report.build", {"week": week}, key=f"report:{week}")
 
     @staticmethod
-    def cut(rep, sees_cost):
+    def cut(rep, sees_cost, scope=None):
         """The report as one recipient may see it."""
+        if scope:       # company totals and the paragraph about them aren't theirs to read
+            return {"kpis": [], "regions": [{"region": r["region"], "revenue": r["revenue"]} for r in rep["regions"] if r["region"] == scope],
+                    "narrative": None, "cut": f"{scope} only: this recipient reads one region."}
         if sees_cost:
             return {"kpis": rep["kpis"], "regions": rep["regions"], "narrative": rep["narrative"], "cut": None}
         keep = [s for s in SENT.split(rep["narrative"] or "") if "margin" not in s.lower()]
@@ -273,7 +373,7 @@ class Service:
                 "narrative": " ".join(keep) or None, "cut": "Margin removed: this recipient can't read unit cost."}
 
     def _build_report(self, p):
-        rep = report.build()
+        rep = report.build(self.warehouse())
         self.s.put("reports", p["week"], {"week": p["week"], "narrative_ok": rep["narrative"] is not None}, status="built")
         for who, channel in self.s.setting("report_recipients"):
             self.jobs.enqueue("report.deliver", {"week": p["week"], "user": who, "channel": channel}, key=f"report:{p['week']}:{who}:{channel}")
@@ -283,7 +383,7 @@ class Service:
         who = p["user"]
         if who not in USERS:
             raise Permanent(f"550 mailbox unavailable: {who}@harborsupply.example")
-        body = self.cut(report.build(), self.sees_cost(who))
+        body = self.cut(report.build(self.warehouse()), self.sees_cost(who), self.scope(who))
         if p["channel"] == "slack":
             self.adapters["Slack"].call("chat.postMessage", channel=f"@{who}", blocks=len(body["kpis"]))
         else:
@@ -339,20 +439,25 @@ class Service:
             self.audit.record("warehouse", "webhook.rejected", "source:warehouse", {"why": "stale timestamp"}, "Service")
             raise PermissionError("stale timestamp")
         want = sign(self.s.setting("load_secret"), h.get("x-quarry-timestamp", ""), body)
-        if not hmac.compare_digest(want, h.get("x-quarry-signature", "")):
+        if not self.demo and self.s.setting("load_secret") == DEMO_SECRET:
+            raise PermissionError("set QUARRY_LOAD_SECRET (or the load_secret setting) before sending loads")
+        if not same(want, h.get("x-quarry-signature", "")):
             self.hooks.log("warehouse", None, "rejected", "bad signature")
             self.audit.record("warehouse", "webhook.rejected", "source:warehouse", {"why": "bad signature"}, "Service")
             raise PermissionError("bad signature")
         evt = json.loads(body)
-        if not self.hooks.once("warehouse", h.get("x-load-id") or event_id("warehouse", headers, body)):
-            self.audit.record("warehouse", "webhook.duplicate", f"load:{evt.get('load')}", {"handled": "once"}, "Service")
-            return {"duplicate": True}
-        load = evt.get("load")
-        if load not in warehouse.LOADS:
-            raise ValueError(f"unknown load {load}")
-        self.s.put("loads", load, {"load": load, "what": warehouse.LOADS[load], "tables": evt.get("tables", []), "received": self.s.clock()}, status="received")
-        self.audit.record("warehouse", "load.received", f"load:{load}", {"tables": evt.get("tables", [])}, "Service")
-        return self.jobs.enqueue("load.apply", {"load": load}, key=f"load:{load}")
+        load, tables = (evt.get("load"), evt.get("tables") or []) if isinstance(evt, dict) else (None, [])
+        if not isinstance(load, str) or load not in warehouse.LOADS:
+            raise ValueError("unknown load")
+        if not isinstance(tables, list) or not all(isinstance(t, str) for t in tables):
+            raise ValueError("tables is a list of names")
+        with self.s.tx():       # the id comes from the signed body. If anything below fails the load isn't marked as seen, so the retry works
+            if not self.hooks.once("warehouse", load):
+                self.audit.record("warehouse", "webhook.duplicate", f"load:{load}", {"handled": "once"}, "Service")
+                return {"duplicate": True}
+            self.s.put("loads", load, {"load": load, "what": warehouse.LOADS[load], "tables": tables[:50], "received": self.s.clock()}, status="received")
+            self.audit.record("warehouse", "load.received", f"load:{load}", {"tables": tables[:50]}, "Service")
+            return self.jobs.enqueue("load.apply", {"load": load}, key=f"load:{load}")
 
     def _apply_load(self, p):
         load = p["load"]
@@ -375,9 +480,9 @@ class Service:
                 raise ValueError("only answered questions can be pinned")
             ver = self.s.get("verified", qkey(a["question"]))
             sql, title = (ver["sql"] if ver else a["sql"]), title or a["question"]
-        if not sql or not title:
+        if not isinstance(sql, str) or not isinstance(title, str) or not sql.strip() or not title.strip() or len(title) > 200:
             raise ValueError("a pin needs SQL and a title")
-        res = guard.run(sql, USERS[who]["data"], db=self.warehouse(), policy=self.policy())
+        res = self.run_as(who, sql)
         if not res["ok"]:
             raise ValueError(f"the query {res['denied'][0] if res['denied'] else res['error']}")
         pid = "P-" + key(who, title, sql)[:6]
@@ -397,7 +502,15 @@ class Service:
 
     def pins_of(self, who):
         self._require(who, "read")
-        return [x for x in self.s.list("pins", limit=1000) if x["owner"] == who and x["_status"] != "removed"]
+        return [self._still_theirs(x) for x in self.s.list("pins", limit=1000) if x["owner"] == who and x["_status"] != "removed"]
+
+    def _still_theirs(self, p):
+        """The stored rows of a pin, unless a column was closed to its owner since they were read. The next load pauses
+        the pin; until then the old rows must not be served either."""
+        if p["_status"] == "paused":
+            return dict(p, rows=[])
+        res = self.run_as(p["owner"], p["sql"], dry=True)
+        return p if res["ok"] else dict(p, rows=[], history=[], paused_why=res["denied"][0] if res["denied"] else res["error"])
 
     def _refresh_all(self, p):
         n = 0
@@ -411,12 +524,13 @@ class Service:
         pin = self.s.get("pins", p["pin"])
         if pin is None or pin["_status"] == "removed":
             raise Permanent("pin removed")
+        seen = pin["_version"]          # if someone removes or edits the pin while it re-runs, this run gives way and is retried
         base = {k: v for k, v in pin.items() if not k.startswith("_")}
         res = guard.run(pin["sql"], USERS[pin["owner"]]["data"], db=self.warehouse(), policy=self.policy())
         if not res["ok"]:
             why = res["denied"][0] if res["denied"] else res["error"]
             base["history"] = base["history"] + [{"load": p["load"], "at": self.s.clock(), "outcome": "paused", "why": why}]
-            self.s.put("pins", pin["id"], dict(base, load=p["load"], paused_why=why), status="paused")
+            self.s.put("pins", pin["id"], dict(base, load=p["load"], paused_why=why), status="paused", expect_version=seen)
             self.audit.record("system", "pin.paused", f"pin:{pin['id']}", {"owner": pin["owner"], "why": why, "load": p["load"]})
             text = f"Your pin “{pin['title']}” is paused after load {p['load']}: the query {why}. Nothing from it was sent."
             self.jobs.enqueue("pin.notify", {"pin": pin["id"], "owner": pin["owner"], "text": text, "event": "pin.paused", "load": p["load"]},
@@ -428,7 +542,7 @@ class Service:
         entry = {"load": p["load"], "at": self.s.clock(), "outcome": "changed" if big else ("moved" if changes else "same"),
                  "changes": changes[:12], "material": len(big)}
         self.s.put("pins", pin["id"], dict(base, columns=res["columns"], rows=res["rows"][:200], load=p["load"],
-                                           history=base["history"] + [entry]), status="changed" if big else "active")
+                                           history=(base["history"] + [entry])[-60:]), status="changed" if big else "active", expect_version=seen)
         if big:
             text = pins.explain(pin["title"], big, p["load"])
             self.audit.record("system", "pin.changed", f"pin:{pin['id']}", {"owner": pin["owner"], "load": p["load"], "changes": len(big)})
@@ -455,13 +569,15 @@ class Service:
             raise ValueError("only answered questions can be reviewed")
         if verdict not in ("verified", "corrected"):
             raise ValueError("verdict is verified or corrected")
+        if sql is not None and not isinstance(sql, str) or note is not None and (not isinstance(note, str) or len(note) > 500):
+            raise ValueError("sql and note are text; a note can be up to 500 characters")
         new_sql = a["sql"] if verdict == "verified" else (sql or "").strip()
         if verdict == "corrected" and (not new_sql or new_sql == a["sql"]):
             raise ValueError("a correction needs different SQL")
-        res = guard.run(new_sql, USERS[who]["data"], db=self.warehouse(), policy=self.policy())
+        res = self.run_as(who, new_sql)
         if not res["ok"]:
             raise ValueError(f"the corrected query {res['denied'][0] if res['denied'] else res['error']}")
-        before = guard.run(a["sql"], USERS[who]["data"], db=self.warehouse(), policy=self.policy())
+        before = self.run_as(who, a["sql"])
         b, n = learn.first_number(before), learn.first_number(res)
         corr = {"answer": answer_key, "question": a["question"], "by": who, "verdict": verdict, "note": note, "old_sql": a["sql"], "sql": new_sql,
                 "metrics": learn.metrics(new_sql), "added": [list(x) for x in learn.added(a["sql"], new_sql)],
@@ -476,7 +592,7 @@ class Service:
         return corr
 
     def suggestions(self, who):
-        self._require(who, "read")
+        self._require(who, "answers.review")
         applied = [d["id"] for d in self.s.list("definitions", "applied")]
         dismissed = [d["id"] for d in self.s.list("definitions", "dismissed")]
         return learn.suggestions(self.s.list("corrections", "corrected", limit=10000), applied, dismissed)
@@ -494,13 +610,13 @@ class Service:
         return out
 
     def what_if(self, who, sid):
-        self._require(who, "read")
+        self._require(who, "answers.review")
         d = next((x for x in self.suggestions(who) if x["id"] == sid), None) or self.s.get("definitions", sid)
         if not d:
             raise KeyError(sid)
         if d.get("_status") == "applied":
             return {"definition": {k: d[k] for k in ("id", "metric", "column", "value", "text")}, "affected": d["what_if"], "as_of": "applied"}
-        run = lambda sql, role: guard.run(sql, USERS[who]["data"], db=self.warehouse(), policy=self.policy())  # noqa: E731
+        run = lambda sql, role: self.run_as(who, sql)  # noqa: E731
         return {"definition": {k: d[k] for k in ("id", "metric", "column", "value", "text")}, "affected": learn.what_if(d, self._queries(), run)}
 
     def decide_definition(self, who, sid, what):
@@ -522,9 +638,10 @@ class Service:
     # ---------------------------------------------------------------- outgoing webhooks, keys, exports
     def subscribe_webhook(self, who, url, events):
         self._require(who, "webhooks.manage")
-        if not isinstance(url, str) or not url.startswith("https://"):
-            raise ValueError("webhook URLs must use https")
-        bad = [e for e in events or [] if e not in WEBHOOK_EVENTS]
+        net.check_url(url)
+        if not isinstance(events, list):
+            raise ValueError("events is a list")
+        bad = [e for e in events if e not in WEBHOOK_EVENTS]
         if bad or not events:
             raise ValueError(f"unknown events {bad}; choose from {list(WEBHOOK_EVENTS)}")
         secret = "whsec_" + self.keys.token(18)
@@ -559,6 +676,8 @@ class Service:
 
     def create_key(self, who, user, label):
         self._require(who, "keys.manage")
+        if not isinstance(label, str) or not 0 < len(label.strip()) <= 80:
+            raise ValueError("give the key a label, up to 80 characters")
         k = self.keys.create(user, label, who)
         self.audit.record(who, "key.created", f"key:{k['id']}", {"user": user, "label": label}, USERS[who]["role"])
         return k
@@ -576,7 +695,7 @@ class Service:
             p = self.s.get("pins", what[4:])
             if not p or p["owner"] != who:
                 raise KeyError(what)
-            head, rows = p["columns"], p["rows"]
+            head, rows = p["columns"], self._still_theirs(p)["rows"]
         else:
             self._require(who, "export")
             if what == "answers":
@@ -594,18 +713,19 @@ class Service:
         buf = io.StringIO()
         w = csv.writer(buf)
         if head:
-            w.writerow(head)
-        w.writerows(rows)
+            w.writerow([csv_cell(h) for h in head])
+        w.writerows([csv_cell(v) for v in r] for r in rows)
         return buf.getvalue()
 
     # ---------------------------------------------------------------- schedule
     def schedule(self, now=None):
-        """What the worker starts on its own: the signal scan once a night for the latest full month, the Monday
-        report on Mondays from 07:00. Idempotency keys make every tick after the first a no-op."""
+        """What the worker starts on its own: the signal scan once a night for the latest full month, the
+        report on its day (the report_day setting, UTC). Idempotency keys make every tick after the first a no-op."""
         t = time.gmtime(now if now is not None else self.s.clock())
-        month = time.strftime("%Y-%m", time.gmtime(time.mktime((t.tm_year, t.tm_mon, 1, 0, 0, 0, 0, 0, 0)) - 86400))
+        month = time.strftime("%Y-%m", time.gmtime(calendar.timegm((t.tm_year, t.tm_mon, 1, 0, 0, 0)) - 86400))
         out = [self.jobs.enqueue("signals.scan", {"month": month}, key=f"scan:{month}")]
-        if t.tm_wday == 0 and t.tm_hour >= 7:
+        day, at = self.s.setting("report_day").split()
+        if DAYS[t.tm_wday] == day and time.strftime("%H:%M", t) >= at:
             out.append(self.jobs.enqueue("report.build", {"week": report.WEEK[0]}, key=f"report:{report.WEEK[0]}"))
         return out
 
@@ -622,6 +742,8 @@ class Service:
             lo, hi = RANGES[k]
             if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi:
                 raise ValueError(f"{k} must be a number from {lo} to {hi}")
+        if k == "report_day" and not (isinstance(v, str) and re.fullmatch(rf"({'|'.join(DAYS)}) ([01]\d|2[0-3]):[0-5]\d", v)):
+            raise ValueError("report_day is a day and a time, like Monday 07:00")
         if k == "signals_channel" and not (isinstance(v, str) and v[:1] == "#" and 1 < len(v) <= 80):
             raise ValueError("signals_channel is a Slack channel (#name)")
         if k == "report_recipients" and not (isinstance(v, list) and all(isinstance(r, list) and len(r) == 2 and r[1] in ("email", "slack") for r in v)):
@@ -637,6 +759,23 @@ class Service:
 
     def settings(self):
         return {k: ("(set)" if k in SECRETS else self.s.setting(k)) for k in DEFAULT_SETTINGS}
+
+    def problems(self):
+        """What stops this service from doing its work right now."""
+        out = []
+        try:
+            if self.s.x("SELECT COUNT(*) FROM settings").fetchone()[0] == 0:
+                out.append("store")
+        except sqlite3.Error:
+            out.append("store")
+        try:
+            if not guard.run("SELECT COUNT(*) FROM orders", "finance", db=self.warehouse(), policy=self.policy())["ok"]:
+                out.append("warehouse")
+        except (OSError, sqlite3.Error):
+            out.append("warehouse")
+        if not self.demo and self.s.setting("load_secret") == DEMO_SECRET:
+            out.append("load_secret")
+        return out
 
     def integrations(self):
         return [dict(a.status(), env=ENV[k]) for k, a in self.adapters.items()]
@@ -659,8 +798,6 @@ def demo_run(path=":memory:"):
     first hitting a model outage and retrying, one submitted twice and answered once; the nightly
     scan alerts every subscriber, holding the margin signal back from Dana; the report goes out per
     recipient, cut for sales, and the address of someone who left bounces into the error queue."""
-    import calendar
-
     from .platform import logs
     logs.setup()
     clock = [float(calendar.timegm((2026, 11, 2, 6, 0, 0)))]
@@ -733,7 +870,7 @@ def signed(svc, evt, at=None, secret=None, load_id=None):
     body = json.dumps(evt, sort_keys=True).encode()
     t = str(int(at if at is not None else svc.s.clock()))
     return {"X-Quarry-Timestamp": t, "X-Quarry-Signature": sign(secret or svc.s.setting("load_secret"), t, body),
-            "X-Load-Id": load_id or evt["load"]}, body
+            "X-Load-Id": load_id or evt["load"]}, body              # the header is a courtesy; the signed body decides
 
 
 def _round_two(svc, tick, drain, attempt, day):

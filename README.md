@@ -83,14 +83,15 @@ npm install --no-save --prefix tests pyodide@0.27.7     # optional: also check t
 As a service, with Docker:
 
 ```bash
-cp .env.example .env
-docker compose up --build                               # API on http://localhost:8005/docs, plus the worker
+cp .env.example .env                                    # set QUARRY_LOAD_SECRET to accept warehouse loads
+docker compose up --build -d                            # API on http://localhost:8005/docs, plus the worker
+docker compose exec quarry python -m quarry key lena "First key"   # prints an API key for the admin
 python -m quarry worker --once                          # or run queued jobs and the schedule once by hand
 ```
 
 | Endpoint | What it does |
 |---|---|
-| `POST /api/ask` | Answer a question through the guard, as the asker's role (`X-API-Key`, or `X-User` standing in for SSO) |
+| `POST /api/ask` | Answer a question through the guard, as the asker's role (`X-API-Key`; with `AUTH=dev` a bare `X-User` header works too, for local use only) |
 | `GET /api/answers`, `GET /api/answers/{key}` | The question log, paged and filtered; one answer with its SQL, rows and review |
 | `POST /api/answers/{key}/review` | Verify or correct an answer (analysts) |
 | `GET /api/definitions/suggestions`, `GET /api/definitions/{id}/what-if`, `POST /api/definitions/{id}/apply\|dismiss` | Definitions learned from corrections |
@@ -101,10 +102,11 @@ python -m quarry worker --once                          # or run queued jobs and
 | `POST /api/subscriptions` | Signal alerts by Slack or email |
 | `POST /api/signals/scan`, `POST /api/report/send` | Queue the scan or the Monday report |
 | `POST /api/schema/sync`, `GET /api/schema/columns`, `PUT /api/schema/columns/{table.column}` | Quarantine and classify new columns |
-| `GET /api/jobs`, `/api/errors`, `/api/audit`, `/api/logs`, `/api/health` | Admin |
+| `GET /api/jobs`, `/api/errors`, `/api/audit`, `/api/logs`, `/api/integrations` | Analysts and admins |
+| `GET /api/health`, `/api/ready` | Liveness and readiness |
 | `POST /api/errors/{job}/retry\|drop`, `PUT /api/settings/{key}`, `POST /api/worker/run` | Admin |
 
-Python 3.9+ with the standard library. The warehouse (`data/harbor.db`) is generated on first run from a fixed seed, so every run gives the same numbers. No API key is needed: Claude's SQL and answers are recorded in `quarry/questions.py` and `quarry/recorded.json`. With `QUARRY_LIVE=1` and `ANTHROPIC_API_KEY` set, Claude writes new SQL for any question, and the same guard and checks apply. To use a real warehouse, point the guard at a read-only replica or an export (see `.env.example`).
+Python 3.9+ with the standard library. The warehouse (`data/harbor.db`) is generated on first run from a fixed seed, so every run gives the same numbers. No API key is needed: Claude's SQL and answers are recorded in `quarry/questions.py` and `quarry/recorded.json`. With `QUARRY_LIVE=1` and `ANTHROPIC_API_KEY` set, Claude writes new SQL for any question, and the same guard and checks apply. To use your own data, point `WAREHOUSE_PATH` at a SQLite copy of it and edit the policy in `quarry/guard.py`.
 
 ## How it works
 
@@ -121,6 +123,19 @@ Python 3.9+ with the standard library. The warehouse (`data/harbor.db`) is gener
 | Evals | `quarry/evals.py` | The signal scan must find exactly the planted stories and nothing else, the breakdown must add up and name Tools. Attacks that must be refused, known answers compared with the reference queries (one planted wrong query must be caught), held-back drafts, roles, row cap, report flags. Two planted wrong revenue queries must lead to exactly one definition, and every query it fixes must then match its reference. After a planted load of late cancellations, the revenue pins must alert and the margin and order value pins must stay quiet |
 | Service | `quarry/service.py`, `quarry/api.py`, `quarry/platform/` | Jobs, alerts, the report per recipient, schema quarantine, pins and loads, reviews and definitions, keys, rate limits, webhooks, migrations, roles, audit chain and the API |
 | Warehouse | `quarry/warehouse.py` | The synthetic data, with two stories planted in it: a South discount promotion that cuts margin, and a batch of defective drills. Two loads replay on a copy: late cancellations of October Web orders plus two new columns, then a routine refresh |
+
+## Security and failure handling
+
+`tests/test_security.py` covers each of these:
+
+- **Rows as well as columns.** A regional manager's tables are replaced by views with only their region's rows. The authorizer refuses reads of the tables underneath unless they come from inside those views, whose names are random per query, so `main.orders` or a CTE called `orders` gets nowhere.
+- **The log doesn't leak.** A logged answer's numbers and SQL are shown only to people whose own role could have run it. Pins and exports close the moment a column does, not at the next load.
+- **API keys only**, unless `AUTH=dev`. Failed sign-ins are rate limited by address, bodies are capped at 64 KB, and each person has a daily share of warehouse work.
+- **Loads are identified by their signed body**, so a captured request can't be replayed under a new id, and one that fails halfway can be sent again.
+- **Two processes, one store.** Jobs are claimed under a lease: a job whose worker died is picked up by the next one, and a late result is ignored. The audit chain and record versions hold with several writers.
+- **Outgoing webhooks** go to public HTTPS addresses only. The name is resolved at delivery, the checked address is the one connected to, and redirects aren't followed.
+
+SQLite's limit on the size of a single value needs Python 3.11 or later; on older versions only the work and time limits apply.
 
 ## Design choices
 

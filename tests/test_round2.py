@@ -171,7 +171,7 @@ def test_paged_question_log_and_exports():
 
 def test_migrations_are_ordered_and_idempotent(tmp_path):
     st = Store(str(tmp_path / "q.db"))
-    assert st.schema_version() == 3 and st.migrate() == []
+    assert st.schema_version() == 4 and st.migrate() == []
 
 
 def test_worker_schedule_is_idempotent():

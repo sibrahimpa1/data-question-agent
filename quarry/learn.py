@@ -64,21 +64,46 @@ def breaks(sql, d):
     return d["metric"] in metrics(sql) and (d["column"], d["value"]) not in conditions(sql)
 
 
+TOKEN = re.compile(r"'(?:[^']|'')*'|\"[^\"]*\"|--[^\n]*|/\*.*?\*/|[()]|\w+|[^\s\w]", re.S)
+ENDS = {"GROUP", "ORDER", "LIMIT", "HAVING", "WINDOW", "UNION", "INTERSECT", "EXCEPT"}
+
+
+def _scope(sql, at):
+    """The part of the SELECT around position `at` where its conditions go: (start, end, True when a WHERE is there).
+    Walks the tokens, so quotes, comments and nested queries don't confuse it."""
+    depth, here, where = 0, None, None
+    for m in TOKEN.finditer(sql):
+        t = m.group(0)
+        if here is None and m.start() >= at:
+            here = depth
+        if t == "(":
+            depth += 1
+        elif t == ")":
+            depth -= 1
+            if here is not None and depth < here:
+                return (where or m.start(), m.start(), where is not None)
+        elif here is not None and depth == here:
+            if t.upper() == "WHERE":
+                where = m.end()
+            elif t.upper() in ENDS or t == ";":
+                return (where or m.start(), m.start(), where is not None)
+    return (where or len(sql), len(sql), where is not None)
+
+
 def enforce(sql, d):
-    """The query with the condition added on the orders table, or None when that can't be done safely."""
+    """The query with the condition added where the orders table is read, or None when that can't be done safely."""
     if not breaks(sql, d) or d["column"] != "status":
         return None
-    m = ORDERS_ALIAS.search(sql)
-    if not m:
+    found = list(ORDERS_ALIAS.finditer(sql))
+    if len(found) != 1 or re.search(r"LEFT\s+(?:OUTER\s+)?$", sql[:found[0].start()], re.I):   # which one? or it would turn an outer join inner
         return None
-    alias = m.group(1) if m.group(1) and m.group(1).upper() not in ("JOIN", "WHERE", "ON", "GROUP", "ORDER", "LIMIT") else "orders"
+    m = found[0]
+    alias = m.group(1) if m.group(1) and m.group(1).upper() not in ENDS | {"JOIN", "WHERE", "ON", "LEFT", "INNER", "CROSS", "NATURAL", "USING"} else "orders"
     cond = f"{alias}.{d['column']}='{d['value']}'"
-    w = re.search(r"\bWHERE\b", sql, re.I)
-    if w:
-        return sql[:w.end()] + f" {cond} AND" + sql[w.end():]
-    g = re.search(r"\b(GROUP\s+BY|ORDER\s+BY|LIMIT)\b", sql, re.I)
-    at = g.start() if g else len(sql)
-    return sql[:at].rstrip() + f" WHERE {cond} " + sql[at:]
+    start, end, has_where = _scope(sql, m.start())
+    if has_where:       # the brackets matter: without them an OR in the query would let rows past the definition
+        return f"{sql[:start]} {cond} AND ({sql[start:end].strip()}) {sql[end:]}".rstrip()
+    return f"{sql[:end].rstrip()} WHERE {cond} {sql[end:]}".rstrip()
 
 
 def first_number(res):

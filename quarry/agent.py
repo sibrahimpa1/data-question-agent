@@ -5,7 +5,9 @@ checks that every number in the answer is in the result before showing it."""
 import json
 import os
 import re
+import sqlite3
 from pathlib import Path
+from urllib.parse import quote
 
 from . import guard
 from .questions import QUESTIONS
@@ -15,13 +17,14 @@ MODEL = "claude-opus-5-5"
 BY_TEXT = {q["ask"].lower(): q for q in QUESTIONS}
 
 
-def schema_for(role, policy=None):
+def schema_for(role, policy=None, db=None):
     """The schema text Claude sees: only what this role may read."""
     policy = policy or guard.POLICY
     deny = policy["pii"] | policy["roles"][role]["deny"]
-    con = __import__("sqlite3").connect(f"file:{guard.ensure_db()}?mode=ro", uri=True)
+    con = sqlite3.connect(f"file:{quote(str(db or guard.ensure_db()))}?mode=ro", uri=True)
+    hidden = policy["roles"][role].get("deny_tables", ())
     out = []
-    for t in sorted(policy["tables"]):
+    for t in sorted(policy["tables"] - set(hidden)):
         cols = [c[1] for c in con.execute(f"PRAGMA table_info({t})") if (t, c[1]) not in deny]
         out.append(f"{t}({', '.join(cols)})")
     con.close()
@@ -101,15 +104,15 @@ def template(res):
 
 # ---------------------------------------------------------------- the loop
 
-def live_sql(question, role, policy=None):  # pragma: no cover - needs an API key
+def live_sql(question, role, policy=None, db=None):  # pragma: no cover - needs an API key
     import anthropic
-    msg = anthropic.Anthropic().beta.messages.create(
+    msg = anthropic.Anthropic(timeout=40.0, max_retries=1).beta.messages.create(
         model=MODEL, max_tokens=900, betas=["server-side-fallback-2026-07-01"], fallbacks="default",
         output_config={"effort": "medium", "format": {"type": "json_schema", "schema": {
             "type": "object", "additionalProperties": False, "required": ["sql", "answer", "followups"],
             "properties": {"sql": {"type": ["string", "null"]}, "answer": {"type": "string"}, "followups": {"type": "array", "items": {"type": "string"}}}}}},
         system="You write one read-only SQLite SELECT for a sales warehouse, then a two-sentence answer using only numbers the query returns. "
-               "If the question is too vague to answer, set sql to null and ask what they mean. Schema:\n" + schema_for(role, policy),
+               "If the question is too vague to answer, set sql to null and ask what they mean. Schema:\n" + schema_for(role, policy, db),
         messages=[{"role": "user", "content": question}])
     return json.loads("".join(b.text for b in msg.content if b.type == "text"))
 
@@ -121,7 +124,7 @@ def ask(question, role, policy=None, db=None, sql=None, rewrite=None):
     if sql is not None:
         followups, answers = (q["followups"], RECORDED.get(q["id"], {})) if q else ([], {})
     elif os.environ.get("QUARRY_LIVE") == "1":
-        rec = live_sql(question, role, policy)
+        rec = live_sql(question, role, policy, db)
         sql, followups = rec["sql"], rec["followups"]
         answers = {role: rec["answer"]}
     elif q:

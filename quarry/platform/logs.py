@@ -13,6 +13,8 @@ class JsonFormatter(logging.Formatter):
     def format(self, record):
         d = {"ts": round(getattr(record, "created", time.time()), 3), "level": record.levelname.lower(), "logger": record.name, "msg": record.getMessage()}
         d.update(getattr(record, "ctx", {}) or {})
+        if record.exc_info and record.exc_info[1] is not None:
+            d["error"] = f"{type(record.exc_info[1]).__name__}: {record.exc_info[1]}"
         return json.dumps(d, ensure_ascii=False)
 
 

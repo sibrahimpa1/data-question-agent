@@ -2,8 +2,8 @@
 
 API keys are shown once, stored as a SHA-256 hash and can be revoked; each key acts as one user, so the
 same role checks apply to a script (dbt, a BI tool, a notebook) as to a person. Rate limits are a token
-bucket per caller. Senders retry webhooks: an event is accepted once per id (the platform's delivery id when it
-sends one, otherwise a hash of the signed body), so a retry is recorded and ignored.
+bucket per caller. Senders retry webhooks: an event is accepted once per id, taken from the signed body, so a retry is
+recorded and ignored and a captured request can't be replayed under a new id.
 Outgoing webhooks are signed with HMAC-SHA256 over "<timestamp>.<body>" so a receiver can check them."""
 import hashlib
 import hmac
@@ -48,6 +48,8 @@ class RateLimit:
 
     def take(self, who):
         now = self.clock()
+        if len(self.buckets) > 10_000:      # full buckets carry no information
+            self.buckets = {k: v for k, v in self.buckets.items() if now - v[1] < 60}
         tokens, at = self.buckets.get(who, (float(self.per_minute), now))
         tokens = min(float(self.per_minute), tokens + (now - at) * self.per_minute / 60.0)
         if tokens < 1:
@@ -57,17 +59,13 @@ class RateLimit:
         return 0
 
 
+def same(expected, given):
+    """Constant-time comparison that also takes whatever bytes a stranger puts in a header."""
+    return hmac.compare_digest(str(expected).encode(), str(given).encode("utf-8", "replace"))
+
+
 def sign(secret, timestamp, body: bytes):
     return hmac.new(secret.encode(), str(timestamp).encode() + b"." + body, hashlib.sha256).hexdigest()
-
-
-def event_id(provider, headers, body: bytes):
-    """The platform's own delivery id when it sends one, otherwise a hash of the signed body."""
-    h = {k.lower(): v for k, v in headers.items()}
-    for k in ("x-load-id", "x-event-id", "ce-id"):
-        if h.get(k):
-            return h[k]
-    return hashlib.sha256(provider.encode() + b":" + body).hexdigest()[:24]
 
 
 class WebhookLog:
@@ -79,11 +77,12 @@ class WebhookLog:
 
     def once(self, source, eid):
         """True the first time an event id is accepted from a sender (survives restarts); a repeat is logged as duplicate."""
-        if self.s.x("SELECT 1 FROM webhook_events WHERE source=? AND event_id=? AND outcome='accepted'", (source, eid)).fetchone():
-            self.log(source, eid, "duplicate")
-            return False
-        self.log(source, eid, "accepted")
-        return True
+        with self.s.tx():
+            if self.s.x("SELECT 1 FROM webhook_events WHERE source=? AND event_id=? AND outcome='accepted'", (source, eid)).fetchone():
+                self.log(source, eid, "duplicate")
+                return False
+            self.log(source, eid, "accepted")
+            return True
 
     def recent(self, limit=50):
         return [dict(r) for r in self.s.x("SELECT * FROM webhook_events ORDER BY seq DESC LIMIT ?", (limit,))]

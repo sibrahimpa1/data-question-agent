@@ -1,6 +1,7 @@
 """SQLite store. Ordered migrations, each applied once in its own transaction; the same SQL runs on Postgres with the
 types noted in schema comments. Records are JSON documents in typed collections, so each product
 keeps its own domain model and still gets history, search by status and a single backup file."""
+import contextlib
 import json
 import os
 import sqlite3
@@ -41,6 +42,12 @@ MIGRATIONS = [
         "CREATE INDEX IF NOT EXISTS records_updated ON records (collection, updated_at)",
         "DROP TABLE IF EXISTS schema_version",
     ]),
+    (4, [  # a running job is leased: if its worker dies, another one picks it up when the lease runs out
+        "ALTER TABLE jobs ADD COLUMN lease_until REAL",
+        "UPDATE jobs SET lease_until=0 WHERE status='running'",
+        """CREATE TABLE IF NOT EXISTS usage (
+            user_id TEXT NOT NULL, day TEXT NOT NULL, work INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user_id, day))""",
+    ]),
 ]
 
 
@@ -57,29 +64,42 @@ class Store:
         self.db.row_factory = sqlite3.Row
         if path != ":memory:":
             self.db.execute("PRAGMA journal_mode=WAL")
-        self.lock = threading.RLock()
+        self.db.execute("PRAGMA busy_timeout=10000")
+        self.lock, self._depth = threading.RLock(), 0
         self.migrate()
+
+    @contextlib.contextmanager
+    def tx(self):
+        """All or nothing, and nobody else writes in between: not another thread, and not the worker process.
+        Nested calls join the outer transaction."""
+        with self.lock:
+            if self._depth == 0:
+                self.db.execute("BEGIN IMMEDIATE")
+            self._depth += 1
+            try:
+                yield
+            except BaseException:
+                self._depth -= 1
+                if self._depth == 0:
+                    self.db.execute("ROLLBACK")
+                raise
+            self._depth -= 1
+            if self._depth == 0:
+                self.db.execute("COMMIT")
 
     def migrate(self):
         """Apply every migration newer than the database, in order, each in its own transaction."""
-        with self.lock:
-            self.db.execute("CREATE TABLE IF NOT EXISTS migrations (version INTEGER PRIMARY KEY, applied_at REAL NOT NULL)")
-            done = {r[0] for r in self.db.execute("SELECT version FROM migrations")}
-            applied = []
-            for version, statements in MIGRATIONS:
-                if version in done:
+        self.x("CREATE TABLE IF NOT EXISTS migrations (version INTEGER PRIMARY KEY, applied_at REAL NOT NULL)")
+        applied = []
+        for version, statements in MIGRATIONS:
+            with self.tx():      # the API and the worker may start together: look again inside the transaction
+                if self.x("SELECT 1 FROM migrations WHERE version=?", (version,)).fetchone():
                     continue
-                self.db.execute("BEGIN")
-                try:
-                    for sql in statements:
-                        self.db.execute(sql)
-                    self.db.execute("INSERT INTO migrations VALUES (?,?)", (version, self.clock()))
-                    self.db.execute("COMMIT")
-                except Exception:
-                    self.db.execute("ROLLBACK")
-                    raise
+                for sql in statements:
+                    self.db.execute(sql)
+                self.db.execute("INSERT INTO migrations VALUES (?,?)", (version, self.clock()))
                 applied.append(version)
-            return applied
+        return applied
 
     def schema_version(self):
         return self.x("SELECT MAX(version) FROM migrations").fetchone()[0]
@@ -91,9 +111,11 @@ class Store:
     # records
     def put(self, collection, id, data, status=None, expect_version=None):
         now = self.clock()
-        with self.lock:
+        with self.tx():
             row = self.db.execute("SELECT version FROM records WHERE collection=? AND id=?", (collection, id)).fetchone()
             if row is None:
+                if expect_version:
+                    raise Conflict(f"{collection}/{id} is gone (you had version {expect_version})")
                 self.db.execute("INSERT INTO records VALUES (?,?,?,?,1,?,?)", (collection, id, status, json.dumps(data), now, now))
                 return 1
             if expect_version is not None and row["version"] != expect_version:

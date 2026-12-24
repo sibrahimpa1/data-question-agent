@@ -6,11 +6,14 @@ Two stories are planted for the agent to find:
 Generation is deterministic, so every number in the demo, tests and evals is stable.
 """
 import datetime as dt
+import os
 import random
 import sqlite3
+import tempfile
 from pathlib import Path
 
-DB = Path(__file__).resolve().parent.parent / "data" / "harbor.db"
+DEMO_DB = Path(__file__).resolve().parent.parent / "data" / "harbor.db"
+DB = Path(os.environ["WAREHOUSE_PATH"]) if os.environ.get("WAREHOUSE_PATH") else DEMO_DB   # your own read-only copy
 
 REGIONS = ["North", "South", "East", "West"]
 SEGMENTS = ["Contractor", "Facility", "Reseller"]
@@ -38,13 +41,21 @@ WORDS_A = ["North", "Blue", "Iron", "Cedar", "Summit", "River", "Granite", "Oak"
 WORDS_B = ["Builders", "Electric", "Facilities", "Contracting", "Supply", "Mechanical", "Construction", "Maintenance", "Works", "Services"]
 
 
-def build(path=DB):
+def _beside(path):
+    """An empty file next to `path`. The caller fills it and renames it into place, so nobody ever reads half a warehouse."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists():
-        path.unlink()
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".")
+    os.close(fd)
+    os.chmod(tmp, 0o644)
+    return tmp
+
+
+def build(path=DEMO_DB):
+    path = Path(path)
+    tmp = _beside(path)
     rnd = random.Random(7)
-    con = sqlite3.connect(path)
+    con = sqlite3.connect(tmp)
     con.executescript(SCHEMA)
     con.executemany("INSERT INTO regions VALUES (?,?)", [(i + 1, r) for i, r in enumerate(REGIONS)])
     custs = []
@@ -92,6 +103,7 @@ def build(path=DB):
     con.executemany("INSERT INTO marketing_spend VALUES (?,?,?)", spend)
     con.commit()
     con.close()
+    os.replace(tmp, path)
     return path
 
 
@@ -109,9 +121,9 @@ def apply_load(src, dst, load_id):
     if load_id not in LOADS:
         raise KeyError(load_id)
     dst = Path(dst)
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(src, dst)
-    con = sqlite3.connect(dst)
+    tmp = _beside(dst)
+    shutil.copyfile(src, tmp)
+    con = sqlite3.connect(tmp)
     cols = {c[1] for c in con.execute("PRAGMA table_info(orders)")}
     if load_id == "L-0861" and "coupon_code" not in cols:
         con.execute("ALTER TABLE customers ADD COLUMN tax_id TEXT")
@@ -123,6 +135,7 @@ def apply_load(src, dst, load_id):
         con.executemany("UPDATE orders SET status='cancelled' WHERE id=?", [(i,) for i in late])
     con.commit()
     con.close()
+    os.replace(tmp, dst)
     return dst
 
 

@@ -1,4 +1,4 @@
-"""python -m quarry demo | eval | ask "<question>" --as sales|finance | site | worker [--once]"""
+"""python -m quarry demo | eval | ask "<question>" --as sales|finance|south | site | worker [--once] | key <user> <label>"""
 import json
 import sys
 
@@ -45,24 +45,57 @@ def demo():
     return 0 if e["ok"] else 1
 
 
-def worker(once=False):
-    """Runs due jobs and the schedule (nightly scan, Monday report) against QUARRY_DB; --once for one tick."""
+def service():
     import os
-    import time
 
     from .platform import logs
     from .platform.store import Store
     from .service import Service
+    logs.setup(stream=sys.stderr)
+    return Service(Store(os.environ.get("QUARRY_DB", "var/quarry.db")), demo=False, allow_user_header=False)
 
-    logs.setup()
-    svc = Service(Store(os.environ.get("QUARRY_DB", "var/quarry.db")))
-    while True:
-        svc.schedule()
-        done = svc.jobs.run_due()
+
+def worker(once=False, stop=None):
+    """Runs due jobs and the schedule (nightly scan, Monday report) against QUARRY_DB; --once for one tick.
+    On SIGTERM it finishes the job in hand and leaves; a job cut off anyway is picked up again when its lease ends."""
+    import logging
+    import os
+    import signal
+    import threading
+
+    svc, stop = service(), stop or threading.Event()
+    if threading.current_thread() is threading.main_thread():
+        for s in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(s, lambda *_: stop.set())
+    tick, ran = float(os.environ.get("WORKER_TICK", "5")), 0
+    while not stop.is_set():
+        try:
+            svc.schedule()
+            while not stop.is_set() and svc.jobs.run_due(limit=1):
+                ran += 1
+        except Exception:  # noqa: BLE001 - a locked or full disk shouldn't end the worker; it tries again next tick
+            if once:
+                raise
+            logging.getLogger("worker").exception("tick failed")
         if once:
-            print(json.dumps({"ran": len(done), "jobs": svc.jobs.counts()}))
+            print(json.dumps({"ran": ran, "jobs": svc.jobs.counts()}))
             return 0
-        time.sleep(float(os.environ.get("WORKER_TICK", "5")))
+        stop.wait(tick)
+    return 0
+
+
+def key(user, label):
+    """The first API key, made on the machine itself. After that an admin makes them over the API."""
+    from .platform.auth import Forbidden
+    svc = service()
+    try:
+        k = svc.keys.create(user, label, "console")
+    except Forbidden as e:
+        print(e)
+        return 2
+    svc.audit.record("console", "key.created", f"key:{k['id']}", {"user": user, "label": label}, "Console")
+    print(k["key"])
+    return 0
 
 
 def main(argv):
@@ -77,6 +110,8 @@ def main(argv):
         role = argv[argv.index("--as") + 1] if "--as" in argv else "sales"
         show(agent.ask(argv[1], role))
         return 0
+    if cmd == "key" and len(argv) > 2:
+        return key(argv[1], argv[2])
     if cmd == "worker":
         return worker("--once" in argv)
     if cmd == "site":
