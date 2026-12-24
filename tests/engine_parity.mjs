@@ -12,7 +12,7 @@ const cases = JSON.parse(fs.readFileSync(casesFile, "utf8"));
 const py = await loadPyodide();
 await py.loadPackage("sqlite3", { messageCallback: () => {} });
 py.FS.mkdirTree("/home/pyodide/quarry");
-for (const f of ["__init__.py", "warehouse.py", "guard.py", "agent.py", "questions.py", "recorded.json", "web.py", "semantic.py", "reader.py", "explain.py", "live.py", "pins.py"]) {
+for (const f of ["__init__.py", "warehouse.py", "guard.py", "agent.py", "questions.py", "sample.json", "web.py", "semantic.py", "reader.py", "explain.py", "live.py", "pins.py"]) {
   py.FS.writeFile(`/home/pyodide/quarry/${f}`, fs.readFileSync(path.join(root, "quarry", f), "utf8"));
 }
 py.runPython("import sys\nsys.path.insert(0, '/home/pyodide')\nfrom quarry import web\nweb.ensure()");

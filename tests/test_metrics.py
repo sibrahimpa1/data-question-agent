@@ -228,9 +228,9 @@ def test_no_forecast_for_a_ratio_or_a_short_history():
 # ---------------------------------------------------------------- Claude's query against the metric
 
 def test_a_draft_that_counts_cancelled_orders_is_caught():
-    r = live.cross_check("Revenue by channel last month", live.recorded("Revenue by channel last month", "finance"), FIN)
+    r = live.cross_check("Revenue by channel last month", live.sample("Revenue by channel last month", "finance"), FIN)
     assert r["agrees"] is False and r["where"] == "Web" and r["why"] == "the draft measured booked revenue"
-    assert live.cross_check("Average order value by channel this year", live.recorded("Average order value by channel this year", "finance"), FIN) == {"agrees": True}
+    assert live.cross_check("Average order value by channel this year", live.sample("Average order value by channel this year", "finance"), FIN) == {"agrees": True}
     assert live.cross_check("Marketing spend vs revenue by month this year", "SELECT 1", FIN) is None          # half understood isn't a check
 
 
@@ -325,6 +325,12 @@ def test_a_definition_is_made_of_known_parts(rules):
         return
     with pytest.raises(ValueError):
         s.propose_metric("ravi", "revenue", rules)
+
+
+def test_comparing_with_a_warehouse_that_lacks_a_status():
+    layer = {"revenue": {"v": 3, "rules": {"statuses": ["completed", "partial"], "exclude": {}}}}
+    r = web.call("compare", {"ctx": {"role": "finance", "load": "L-0863", "layer": layer}, "since": "L-0862", "spec": spec("revenue", by=["channel"])})
+    assert r["kind"] == "compared" and r["change"] == 0 and r["changes"] == []
 
 
 # ---------------------------------------------------------------- who sees what

@@ -93,7 +93,10 @@ def context(c):
     for m, d in (c.get("layer") or {}).items():
         if m not in S.HISTORY:
             raise S.Bad("unknown metric")
-        ctx.layer[m] = {"v": int(d["v"]), "rules": S.check_rules(d["rules"], ctx)}
+        known, rules = S.facts(ctx)["statuses"], dict(d["rules"])
+        if rules.get("statuses"):       # an earlier warehouse may not have a status yet; it then has no orders to count either
+            rules["statuses"] = [s for s in rules["statuses"] if s in known]
+        ctx.layer[m] = {"v": int(d["v"]), "rules": S.check_rules(rules, ctx)}
     return ctx
 
 
@@ -109,10 +112,10 @@ def metrics(ctx):
 
 def _ask(ctx, a):
     out = reader.ask(a["question"], ctx)
-    sql = live.recorded(a["question"], ctx.role)
+    sql = live.sample(a["question"], ctx.role)
     if sql:
         res = ctx.run(sql)
-        out["claude"] = {"sql": sql, "ok": res["ok"], "check": live.cross_check(a["question"], sql, ctx) if res["ok"] else None}
+        out["draft"] = {"sql": sql, "ok": res["ok"], "check": live.cross_check(a["question"], sql, ctx) if res["ok"] else None}
     return out
 
 

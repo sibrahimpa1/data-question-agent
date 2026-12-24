@@ -118,7 +118,7 @@ def proof(spec, ctx):
 
 
 def cross_check(question, sql, ctx):
-    """Runs SQL written by Claude next to the metric layer's own answer to the same question. None when the reader didn't
+    """Runs drafted SQL next to the metric layer's own answer to the same question. None when the reader didn't
     understand all of the question, or the two results can't be lined up."""
     r = reader.read(question, ctx)
     if r["kind"] != "spec" or r["unused"]:
@@ -147,8 +147,8 @@ def cross_check(question, sql, ctx):
     return {"agrees": True}
 
 
-def recorded(question, role):
-    """The recorded Claude query for a question, if there is one."""
+def sample(question, role):
+    """The sample query for a question, if there is one."""
     k = " ".join(question.lower().split())
     q = next((q for q in QUESTIONS if " ".join(q["ask"].lower().split()) == k and q["sql"]), None)
     return q and q["sql"]

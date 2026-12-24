@@ -426,6 +426,6 @@ def test_settings_that_used_to_do_nothing_now_work():
         s.update_setting("lena", "report_day", "someday")
 
 
-def test_recorded_questions_still_have_their_outcome_for_the_region_role():
+def test_sample_questions_still_have_their_outcome_for_the_region_role():
     kinds = {q["id"]: agent.ask(q["ask"], "south")["kind"] for q in QUESTIONS}
     assert kinds["Q-09"] == "refused" and kinds["Q-03"] == "answer" and kinds["Q-12"] == "refused"

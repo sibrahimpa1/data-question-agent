@@ -236,5 +236,5 @@ def test_live_page_carries_round_two():
     assert v["definitions"][0]["what_if"][0]["question"] == "Web revenue in Q3"
     assert v["reviewed"]["total revenue last month"]["after"] == 213940.95
     html = (Path(__file__).resolve().parent.parent / "site" / "index.html").read_text()
-    for marker in ('id="ticker"', 'class="sheets"', "QuarryDesk", "data-v=\"pins\"", "data-v=\"review\"", "round2-evals", "quarry.tour.v2"):
+    for marker in ('id="tabs"', "L-0862", "Run load", 'data-do="certify"', "The corrections behind version 2", "Change what counts"):
         assert marker in html, marker

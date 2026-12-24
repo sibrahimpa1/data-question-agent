@@ -366,7 +366,8 @@ def show(v, unit):
         return "nothing"
     if unit == "pct":
         return f"{v:.1f}%"
-    return f"{v:,.0f}" if unit == "count" or abs(v) >= 1000 else f"{v:,.2f}"
+    n = f"{abs(v):,.0f}" if unit == "count" or abs(v) >= 1000 else f"{abs(v):,.2f}"
+    return ("-" if v < 0 else "") + ("$" if unit == "money" else "") + n
 
 
 def show_change(c, unit):

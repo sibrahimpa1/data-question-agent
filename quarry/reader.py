@@ -269,6 +269,10 @@ def readings(spec, slots, ctx):
             if o != spec[slot] and k in seen or o != spec[slot] and k == (spec["metric"], S.resolve(spec["period"], last)):
                 continue
             seen.add(k)
+            used = S.resolve(spec["period"], last)
+            both = (min(rng[1], used[1]) - max(rng[0], used[0])).days + 1
+            if slot == "period" and o != spec[slot] and both / ((max(rng[1], used[1]) - min(rng[0], used[0])).days + 1) > 0.95:
+                continue                                      # the same days but one or two: not another meaning
             v, refused = total(sp)
             m = S.METRICS[sp["metric"]]
             row = {"slot": slot, "pick": o, "used": o == spec[slot], "name": m["name"] if slot == "metric" else S.period_name(rng),

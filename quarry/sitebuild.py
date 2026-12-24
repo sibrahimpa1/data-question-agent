@@ -1,18 +1,21 @@
-"""Builds site/index.html, the live demo. Nothing in the page is mocked up: every
-answer, refusal, chart choice and number check below was produced by the same
-Python code the tests run, once for each role, and saved into the page."""
+"""Builds site/index.html, the live demo. Every answer, refusal and number check in it was produced by the same Python code
+the tests run and saved into the page, so the first screens need no engine. Anything else runs in the browser, through the
+same files (quarry/web.py). The drafted answers and SQL are samples."""
+import base64
+import hashlib
 import json
 import sqlite3
 from pathlib import Path
 
-from . import agent, evals, guard, insights, report, web
+from . import agent, evals, guard, insights, live, report, warehouse, web
+from . import semantic as S
 from .questions import QUESTIONS
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
 ROLES = ("finance", "sales")
 PYODIDE = "https://cdn.jsdelivr.net/pyodide/v0.27.7/full/"
-ENGINE_FILES = {"__init__.py", "warehouse.py", "guard.py", "agent.py", "questions.py", "recorded.json", "web.py", "semantic.py", "reader.py", "explain.py",
+ENGINE_FILES = {"__init__.py", "warehouse.py", "guard.py", "agent.py", "questions.py", "sample.json", "web.py", "semantic.py", "reader.py", "explain.py",
                 "live.py", "pins.py"}
 
 
@@ -25,9 +28,9 @@ def schema():
         status = "never" if t in guard.POLICY["never"] else "allowed"
         for c in cols:
             if (t, c["name"]) in guard.POLICY["pii"]:
-                c["deny"] = {r: "personal data" for r in ROLES}
+                c["deny"] = {r: "personal data" for r in guard.POLICY["roles"]}
             else:
-                c["deny"] = {r: f"hidden from {r}" for r in ROLES if (t, c["name"]) in guard.POLICY["roles"][r]["deny"]}
+                c["deny"] = {k: f"hidden from {k}" for k, r in guard.POLICY["roles"].items() if (t, c["name"]) in r["deny"] or t in r.get("deny_tables", ())}
         out.append({"table": t, "rows": n, "status": status, "columns": cols})
     con.close()
     order = ["orders", "order_items", "products", "customers", "regions", "returns", "marketing_spend", "employees"]
@@ -87,6 +90,83 @@ def run_all():
     return out
 
 
+# ---------------------------------------------------------------- what the page opens with
+
+LAST = {"rel": "months", "n": 1}
+BOARD = [  # (id, owner, shared, certified by, spec)
+    ("b1", "marco", True, "ravi", {"metric": "revenue", "by": ["channel"], "period": LAST, "compare": "previous"}),
+    ("b2", "marco", True, "ravi", {"metric": "margin", "by": ["region"], "period": LAST, "compare": "previous", "sort": "worst"}),
+    ("b3", "dana", True, None, {"metric": "aov", "by": ["channel"], "period": {"rel": "ytd"}}),
+    ("b4", "dana", True, "marco", {"metric": "orders", "by": ["month"], "period": {"rel": "months", "n": 12}}),
+    ("b5", "priya", True, None, {"metric": "revenue", "by": ["product"], "where": {"region": ["South"]}, "period": LAST, "compare": "previous"}),
+    ("b6", "ravi", False, None, {"metric": "discount", "by": ["category", "region"], "period": LAST}),
+]
+SIGNAL_METRICS = {"Average discount": "discount_line", "Gross margin": "margin", "Return rate": "return_rate", "Revenue": "revenue", "Cancellations": "cancel_rate"}
+
+
+def signal_spec(sig, ctx):
+    """The analysis behind a signal, so opening one lands on the number it is about."""
+    where, members = {}, S.facts(ctx)["members"]
+    for part in sig["segment"].split(" · "):
+        where[next(d for d in S.FILTERS if part in members[d])] = [part]
+    month = S._d(sig["month"] + "-01")
+    return S.check({"metric": SIGNAL_METRICS[sig["metric"]], "where": where, "period": {"from": str(month), "to": str(S._eom(month))}, "compare": "previous"}, ctx)
+
+
+def cache_key(op, args):
+    """The same text web/engine.js makes of a request."""
+    return json.dumps([op, args], sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def workbook():
+    """The first answers, for each role, keyed by the request that would produce them."""
+    ctx, cache = S.Ctx("finance"), {}
+
+    def keep(op, **args):
+        out = web.call(op, args)
+        out.pop("work", None)
+        cache[cache_key(op, args)] = out
+        return out
+    signals = [dict({k: x[k] for k in ("id", "metric", "segment", "text", "region", "month")}, cost=x["metric"] in insights.COST, spec=signal_spec(x, ctx)) for x in insights.scan()]
+    board = []
+    for bid, owner, shared, by, spec in BOARD:
+        spec = S.check(spec, ctx)
+        board.append({"id": bid, "owner": owner, "shared": shared, "spec": spec, "title": S.title(spec, ctx),
+                      "cert": dict(live.certify(spec, ctx), by=by, on="2 November") if by else None})
+    for role in guard.POLICY["roles"]:
+        c = {"role": role}
+        for q in QUESTIONS:
+            a = keep("ask", ctx=c, question=q["ask"])
+            if a["kind"] == "answer" and a["spec"].get("compare"):
+                keep("trail", ctx=c, spec=a["spec"])
+        for x in signals:
+            if keep("open", ctx=c, spec=x["spec"])["kind"] == "answer":
+                keep("trail", ctx=c, spec=x["spec"])
+        for b in board:
+            keep("open", ctx=c, spec=b["spec"])
+        keep("metrics", ctx=c)
+    keep("proof", ctx={"role": "finance"}, spec=board[0]["spec"])
+    keep("proof", ctx={"role": "finance"}, spec=board[1]["spec"])
+    f = S.facts(ctx)
+    return {"cache": cache, "signals": signals, "board": board, "history": S.HISTORY, "members": {k: v for k, v in f["members"].items() if k != "customer"},
+            "metrics": [{"id": k, "name": m["name"], "says": m["says"], "unit": m["unit"], "up": m.get("up")} for k, m in S.METRICS.items()],
+            "dims": [{"id": k, "name": d["name"], "time": bool(d.get("time"))} for k, d in S.DIMS.items()],
+            "loads": [{"id": k, "what": v} for k, v in warehouse.LOADS.items()], "first": f["first"], "last": f["last"]}
+
+
+def people():
+    from .service import PERMISSIONS, USERS
+    return [{"id": k, "name": u["name"], "role": u["role"], "data": u["data"], "title": u["role"] if u["role"] in ("Analyst", "Admin") else guard.POLICY["roles"][u["data"]]["title"],
+             "can": sorted(p for p, who in PERMISSIONS.items() if u["role"] in who)} for k, u in USERS.items()]
+
+
+def cuts(rep):
+    """The Monday report as each person gets it."""
+    from .service import USERS, Service
+    return {k: Service.cut(rep, ("products", "unit_cost") not in guard.POLICY["roles"][u["data"]]["deny"], guard.POLICY["roles"][u["data"]].get("scope"))
+            for k, u in USERS.items()}
+
+
 def payload():
     rep = report.build()
     if rep["narrative"]:
@@ -100,16 +180,13 @@ def payload():
     pol = guard.POLICY
     return {
         "roles": {k: {"name": v["name"], "title": v["title"]} for k, v in pol["roles"].items()},
-        "policy": {"tables": sorted(pol["tables"]), "never": sorted(pol["never"]), "pii": [".".join(x) for x in sorted(pol["pii"])],
+        "policy": {"scope": {k: v["scope"] for k, v in pol["roles"].items() if v.get("scope")}, "tables": sorted(pol["tables"]), "never": sorted(pol["never"]), "pii": [".".join(x) for x in sorted(pol["pii"])],
                    "role_deny": {k: [".".join(x) for x in sorted(v["deny"])] for k, v in pol["roles"].items()},
                    "functions": sorted(pol["functions"]), "max_rows": pol["max_rows"], "max_steps": pol["max_steps"]},
         "schema": schema(), "questions": run_all(), "report": rep, "evals": e,
-        "insights": {"signals": insights.scan(), "south": insights.south_margin_drivers(), "week": insights.week_drivers(),
-                     "cost_metrics": ["Gross margin"]},
         "engine": {"pyodide": PYODIDE, "files": {f"quarry/{f.name}": f.read_text() for f in sorted((ROOT / "quarry").iterdir())
                                                  if f.name in ENGINE_FILES}},
-        "start": ["Q-07", "Q-01"],
-        "svc": svc_payload(),
+        "people": people(), "cuts": cuts(rep), "book": workbook(), "svc": svc_payload(),
     }
 
 
@@ -180,15 +257,17 @@ def round_two(svc, sn, when):
     }
 
 
+PARTS = (("/*ENGINE*/", "engine.js"), ("/*APP*/", "app.js"), ("/*SHEETS*/", "sheets.js"))
+
+
 def build(out=ROOT / "site" / "index.html"):
     html = (WEB / "index.html").read_text()
-    data = json.dumps(payload(), separators=(",", ":"), ensure_ascii=False).replace("</", "<\\/")
-    html = (html.replace("/*CSS*/", (WEB / "style.css").read_text())
-                .replace("/*DATA*/", "window.QUARRY = " + data + ";")
-                .replace("/*ENGINE*/", (WEB / "engine.js").read_text())
-                .replace("/*APP*/", (WEB / "app.js").read_text())
-                .replace("/*OPS*/", (WEB / "ops.js").read_text())
-                .replace("/*DESK*/", (WEB / "desk.js").read_text()))
+    data = json.dumps(payload(), separators=(",", ":"), ensure_ascii=False).replace("</", "<\\/").replace("<!--", "<\\!--")
+    scripts = [("/*DATA*/", "window.QUARRY = " + data + ";")] + [(mark, (WEB / f).read_text()) for mark, f in PARTS]
+    hashes = " ".join("'sha256-" + base64.b64encode(hashlib.sha256(text.encode()).digest()).decode() + "'" for _, text in scripts)
+    html = html.replace("/*CSS*/", (WEB / "style.css").read_text()).replace("HASHES", hashes)       # only these scripts may run on the page
+    for mark, text in scripts:
+        html = html.replace(mark, text)
     Path(out).parent.mkdir(exist_ok=True)
     Path(out).write_text(html)
     return str(Path(out).relative_to(ROOT))

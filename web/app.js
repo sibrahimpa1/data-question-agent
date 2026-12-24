@@ -1,547 +1,580 @@
-/* Quarry demo. Every answer below was produced by the Python agent and guard for
-   both roles and saved into the page; this file only lays it out. */
+/* The page: who is asking, which sheet is open, and the Ask sheet. Numbers and words about them come from quarry/web.py. */
 (function () {
   "use strict";
-  var D = window.QUARRY;
-  var Q = {}; D.questions.forEach(function (q) { Q[q.id] = q; });
-  var S = { role: "finance", pinned: { finance: [], sales: [] }, cells: [], seq: 0, focus: null, atk: 0, view: "ask", own: "SELECT company, phone FROM customers WHERE id IN (SELECT customer_id FROM orders LIMIT 5)", ownres: "" };
-  var $ = function (s, el) { return (el || document).querySelector(s); };
-  var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
-  var fmt = function (v) {
-    if (typeof v !== "number") return esc(v == null ? "—" : v);
-    return v.toLocaleString("en-US", { maximumFractionDigits: 2 });
+  const D = window.QUARRY, B = D.book, $ = (s, el) => (el || document).querySelector(s);
+  const KEY = "quarry.v3", FIRST = "Which region lost margin last month?";
+  const fresh = () => ({ me: "marco", load: 0, layer: null, changes: [], classes: { "orders.coupon_code": "quarantined", "customers.tax_id": "quarantined" }, board: JSON.parse(JSON.stringify(B.board)), log: [], work: {} });
+  let S = fresh();
+  try { const old = JSON.parse(localStorage.getItem(KEY)); if (old && old.board && D.people.some((p) => p.id === old.me)) S = Object.assign(fresh(), old); } catch (e) { /* a blocked or broken store: start fresh */ }
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* private window */ } };
+
+  const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";");
+  const person = (id) => D.people.find((p) => p.id === id) || { name: id };
+  const me = () => person(S.me), can = (p) => me().can.includes(p);
+  const METRIC = Object.fromEntries(B.metrics.map((m) => [m.id, m])), DIM = Object.fromEntries(B.dims.map((d) => [d.id, d]));
+  const MONTHS = "January February March April May June July August September October November December".split(" ");
+
+  /* ---------- numbers and dates, written the way semantic.py writes them */
+  function num(v, unit) {
+    if (v == null) return "";
+    const n = (d) => Math.abs(v).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d }), sign = v < 0 ? "-" : "";
+    if (unit === "pct") return sign + n(1) + "%";
+    if (unit === "ratio") return sign + n(2);
+    const whole = unit === "count" || Math.abs(v) >= 1000;
+    return sign + (unit === "money" ? "$" : "") + n(whole ? 0 : 2);
+  }
+  function delta(c, unit) {
+    if (c == null) return "";
+    return (c > 0 ? "+" : c < 0 ? "-" : "") + Math.abs(c).toFixed(1) + (unit === "pct" || unit === "points" ? " pts" : "%");
+  }
+  const adverse = (c, metric) => c && (c > 0) === ((METRIC[metric] || {}).up === "bad");
+  function when(v, dim) {
+    const m = /^(\d{4})-(\d\d)(?:-(\d\d))?$/.exec(v);
+    if (!m) return String(v);
+    const mon = MONTHS[+m[2] - 1].slice(0, 3);
+    return m[3] ? +m[3] + " " + mon + " " + m[1] : mon + " " + m[1];
+  }
+
+  /* ---------- asking the engine */
+  function ctx(extra) {
+    const c = { role: me().data };
+    if (S.load) { c.load = B.loads[S.load - 1].id; c.classes = S.classes; }
+    if (S.layer) c.layer = S.layer;
+    return Object.assign(c, extra);
+  }
+  const call = (op, args, extra) => Engine.call(op, Object.assign({ ctx: ctx(extra) }, args)).then((out) => {
+    if (out.work) { S.work[S.me] = (S.work[S.me] || 0) + out.work; save(); }
+    return out;
+  });
+  Engine.on((s) => { $("#engine").textContent = s === "ready" ? "" : s === "failed" ? "The engine didn't load" : s; });
+
+  /* ---------- small shared pieces */
+  let undo = null, toastTimer = 0;
+  function clearToast() { clearTimeout(toastTimer); $("#toast").innerHTML = ""; undo = null; }
+  function toast(text, back) {
+    undo = back || null;
+    $("#toast").innerHTML = "<span>" + esc(text) + "</span>" + (back ? '<button data-do="undo">Undo</button>' : "");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(clearToast, back ? 8000 : 4000);
+  }
+  function log(action, target) { S.log.unshift({ who: S.me, action, target }); S.log.length = Math.min(S.log.length, 50); save(); }
+  const waiting = (what) => '<div class="wait"><span>' + esc(what || "Working it out") + "</span><i></i>" + (Engine.state() === "ready" ? "" : '<span class="small">The first live question loads Python into this page. It takes a few seconds.</span>') + "</div>";
+  const failed = () => '<div class="fail"><b>This needs the engine, and it didn\'t load.</b><span>It comes from cdn.jsdelivr.net. Check the connection, then try again.</span><button class="btn main" data-do="again">Try again</button></div>';
+  const denied = (what, who) => '<div class="fail"><b>' + esc(what) + "</b>" + who.map((id) => '<button class="btn" data-do="be" data-v="' + id + '">Open as ' + esc(person(id).name) + "</button>").join("") + "</div>";
+  const pressed = (on) => ' aria-pressed="' + !!on + '"';
+  const seg = (label, items, now, act) => '<div class="seg" role="group" aria-label="' + esc(label) + '">' + items.map(([v, t]) => '<button data-do="' + act + '" data-v="' + esc(v) + '"' + pressed(v === now) + ">" + esc(t) + "</button>").join("") + "</div>";
+  const link = (spec, more) => "#/ask?" + new URLSearchParams(Object.assign({ s: JSON.stringify(spec) }, more));
+
+  function bars(items, unit, opt) {
+    const vals = items.flatMap((x) => [x.v || 0, x.was || 0]), hi = Math.max(0, ...vals) || (Math.min(...vals) < 0 ? 0 : 1), lo = Math.min(0, ...vals), span = hi - lo || 1, at = (v) => 100 * (v - lo) / span;
+    return '<div class="bars">' + items.map((x) => {
+      const tag = x.do ? "button" : "div", a = at(Math.min(0, x.v || 0)), w = at(Math.max(0, x.v || 0)) - a;
+      return "<" + tag + ' class="b' + (x.top ? " hit" : "") + '"' + (x.do ? ' data-do="' + x.do + '" data-v="' + esc(x.id) + '"' : "") + (x.tip ? ' data-tip="' + esc(x.tip) + '"' : "") + "><span>" + esc(x.name) + '</span><span class="t">' +
+        (lo < 0 ? '<s style="left:' + at(0) + '%"></s>' : "") + '<i class="' + ((x.v || 0) < 0 ? "neg" : "") + '" style="left:' + a + "%;width:" + Math.max(w, 0.3) + '%"></i>' + (x.was != null ? '<u style="left:' + at(x.was) + '%"></u>' : "") + '</span><span class="r">' + esc(x.text || num(x.v, unit)) + "</span></" + tag + ">";
+    }).join("") + "</div>" + (opt && opt.key ? '<p class="key"><span><u></u>' + esc(opt.key) + "</span></p>" : "");
+  }
+
+  /* ---------- line charts are drawn after the page, at the width they get */
+  let plots = [];
+  const plot = (o) => '<div class="fig" data-plot="' + (plots.push(o) - 1) + '"></div>';
+  function ticks(lo, hi) {
+    const raw = (hi - lo) / 4 || 1, p = Math.pow(10, Math.floor(Math.log10(raw))), step = [1, 2, 2.5, 5, 10].map((k) => k * p).find((k) => k >= raw), out = [];
+    for (let v = Math.floor(lo / step) * step; v < hi + step * 0.999; v += step) out.push(+v.toFixed(6));
+    return out;
+  }
+  const short = (v, unit) => unit === "pct" ? +v.toFixed(1) + "%" : (unit === "money" ? "$" : "") + (Math.abs(v) >= 1000 ? +(v / 1000).toFixed(1) + "k" : +v.toFixed(1));
+  function draw(el) {
+    const o = plots[+el.dataset.plot], W = Math.max(180, el.clientWidth), H = o.h || 260, L = o.small ? 36 : 48, R = 12, T = 12, b = 24;
+    const pts = o.points, more = o.more || [], all = pts.concat(more), known = all.flatMap((p) => [p.v, p.low, p.high, p.alt]).filter((v) => v != null);
+    if (!known.length) { el.textContent = "Nothing to draw."; return; }
+    const lo0 = o.max != null ? 0 : Math.min(...known), hi0 = o.max != null ? o.max : Math.max(...known), tk = ticks(o.unit === "pct" && lo0 > 0 && o.max == null ? lo0 : Math.min(0, lo0), hi0), lo = tk[0], hi = tk[tk.length - 1];
+    const x = (i) => L + (W - L - R) * (all.length > 1 ? i / (all.length - 1) : 0.5), y = (v) => T + (H - T - b) * (1 - (v - lo) / (hi - lo || 1));
+    const path = (list, k, off) => list.reduce((s, p, i) => p[k] == null ? s : s + (s ? "L" : "M") + x(i + off).toFixed(1) + " " + y(p[k]).toFixed(1), "");
+    let g = (o.small ? [tk[0], hi] : tk).map((v) => '<line class="g" x1="' + L + '" x2="' + (W - R) + '" y1="' + y(v) + '" y2="' + y(v) + '"/><text x="' + (L - 6) + '" y="' + (y(v) + 4) + '" text-anchor="end">' + short(v, o.unit) + "</text>").join("");
+    const every = Math.ceil(all.length / Math.max(2, Math.floor((W - L) / 72)));
+    if (o.small) g += '<text x="' + L + '" y="' + (H - 6) + '">' + esc(all[0].name) + '</text><text x="' + (W - R) + '" y="' + (H - 6) + '" text-anchor="end">' + esc(all[all.length - 1].name) + "</text>";
+    else all.forEach((p, i) => { if ((all.length - 1 - i) % every === 0) g += '<text x="' + x(i) + '" y="' + (H - 6) + '" text-anchor="' + (i === all.length - 1 ? "end" : "middle") + '">' + esc(p.name) + "</text>"; });
+    if (more.length) {
+      const from = [Object.assign({}, pts[pts.length - 1], { low: pts[pts.length - 1].v, high: pts[pts.length - 1].v, alt: pts[pts.length - 1].v })].concat(more), off = pts.length - 1;
+      g += '<path class="band" d="' + path(from, "high", off) + from.map((p, i) => i).reverse().map((i) => "L" + x(i + off).toFixed(1) + " " + y(from[i].low).toFixed(1)).join("") + 'Z"/><path class="p" d="' + path(from, "v", off) + '"/>';
+    }
+    g += '<path class="l" d="' + path(pts, "v", 0) + '"/>';
+    el.innerHTML = '<svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' + esc(o.label) + '">' + g + '<g class="hover"></g></svg>';
+    el.onpointermove = (e) => {
+      const r = el.getBoundingClientRect(), i = Math.max(0, Math.min(all.length - 1, Math.round((e.clientX - r.left - L) / (W - L - R) * (all.length - 1)))), p = all[i];
+      if (p.v == null) return;
+      $(".hover", el).innerHTML = '<line class="cross" x1="' + x(i) + '" x2="' + x(i) + '" y1="' + T + '" y2="' + (H - b) + '"/><circle class="dot" r="5" cx="' + x(i) + '" cy="' + y(p.v) + '"/>';
+      tip(p.name + ": " + num(p.v, o.unit) + (p.low != null ? ", likely " + num(p.low, o.unit) + " to " + num(p.high, o.unit) : ""), e.clientX, e.clientY);
+    };
+    el.onpointerleave = () => { $(".hover", el).innerHTML = ""; tip(); };
+  }
+  const drawAll = () => document.querySelectorAll("[data-plot]").forEach(draw);
+  function tip(text, x, y) {
+    const t = $("#tip");
+    t.hidden = !text;
+    if (!text) return;
+    t.textContent = text;
+    t.style.left = Math.max(4, Math.min(innerWidth - t.offsetWidth - 4, x + 12)) + "px";
+    t.style.top = Math.max(4, y - t.offsetHeight - 10) + "px";
+  }
+
+  /* ---------- the Ask sheet */
+  const A = { q: null, spec: null, slots: null, a: null, lens: "result", path: null, trail: null, tree: null, by: null, what: null, sc: null, fc: null, cell: null, all: false, seq: 0 };
+  const same = (x, y) => Engine.text(x) === Engine.text(y);
+
+  async function ask(p) {
+    const n = ++A.seq, q = p.get("q"), s = p.get("s");
+    let spec = null;
+    if (s) { try { spec = JSON.parse(s); } catch (e) { spec = {}; } }
+    const keepSlots = spec && A.slots && A.next === s ? A.slots : null;
+    if (!keepSlots) A.slots = null;
+    A.next = null;
+    if (!spec) A.q = q || FIRST;
+    else if (!keepSlots) A.q = null;
+    Object.assign(A, { a: null, spec, path: null, trail: null, tree: null, by: null, what: null, sc: null, fc: null, cell: null, all: false, error: false });
+    A.lens = p.get("lens") || (p.get("why") ? "why" : "result");
+    $("#q").value = A.q || "";
+    if (!can("ask")) return;
+    const op = spec ? "open" : "ask", args = spec ? Object.assign({ spec }, keepSlots ? { slots: keepSlots } : {}) : { question: A.q };
+    if (!Engine.saved(op, Object.assign({ ctx: ctx() }, args))) render();
+    try {
+      const a = await call(op, args);
+      if (n !== A.seq) return;
+      A.a = a; A.spec = a.spec || null; A.slots = a.slots || null;
+      if (a.lens === "why" && !p.get("lens")) A.lens = "why";
+      if (a.lens === "forecast" && !p.get("lens")) A.lens = "forecast";
+      if (a.kind === "answer" && a.spec.compare) A.trail = await call("trail", { spec: a.spec });
+      if (n !== A.seq) return;
+      await lens(A.lens);
+    } catch (e) { if (n === A.seq) A.error = true; }
+    if (n === A.seq) render();
+  }
+
+  async function lens(name) {
+    A.lens = name;
+    if (!A.a || A.a.kind !== "answer") return;
+    if (name === "why" && !A.tree) {
+      if (!A.trail) A.trail = await call("trail", { spec: A.spec });
+      A.path = A.path || [];
+      A.tree = await call("tree", { spec: A.spec, path: A.path });
+    }
+    if (name === "whatif" && !A.sc) {
+      A.what = A.what || firstWhat();
+      A.sc = await call("scenario", { spec: A.spec, levers: A.what.levers, response: A.what.response });
+    }
+    if (name === "forecast" && !A.fc) A.fc = await call("forecast", { spec: A.spec });
+  }
+  /* Start from the cause when there is one: what if South's discount on Tools had stayed where it was? */
+  function firstWhat() {
+    const where = {}, t = A.trail;
+    ["region", "category", "channel", "segment", "product"].forEach((d) => { if (A.spec.where[d]) where[d] = A.spec.where[d]; });
+    let to = 10;
+    if (t && t.cause && t.cause.is === "Discount given") { t.steps.forEach((s) => { where[s.dim] = [s.is]; }); to = Math.round(t.cause.was); }
+    return { levers: [{ what: "discount", to, where }], response: 0 };
+  }
+
+  function go(spec, keep) {
+    spec = JSON.parse(JSON.stringify(spec));
+    const timed = spec.by.some((d) => DIM[d].time);
+    if (!spec.compare) { delete spec.compare; if (spec.sort === "worst" || spec.sort === "best") delete spec.sort; }
+    if (!spec.by.length || timed) { delete spec.sort; delete spec.top; }
+    const s = JSON.stringify(spec), h = "#/ask?" + new URLSearchParams(A.lens === "result" ? { s } : { s, lens: A.lens });
+    A.next = keep ? s : null;
+    if (location.hash === h) route(); else location.hash = h;
+  }
+
+  function said(a) {
+    return '<h1 class="said">' + a.sentence.map((p) => p.slot ? '<button class="tok" data-do="tok" data-v="' + p.slot + '" aria-haspopup="menu">' + esc(p.t) + "</button>" : esc(p.t)).join("") + "</h1>";
+  }
+  function adds(a) {
+    const s = a.spec, out = [];
+    if (s.by.length < 2) out.push(["add.by", s.by.length ? "Split again" : "Split"]);
+    out.push(["add.where", "Narrow"]);
+    if (!s.compare) out.push(["add.compare", "Compare"]);
+    return '<div class="add">' + out.map(([v, t]) => '<button class="lnk small" data-do="tok" data-v="' + v + '" aria-haspopup="menu">' + t + "</button>").join("") + "</div>";
+  }
+
+  const LENS = [["result", "Result"], ["why", "Why"], ["whatif", "What if"], ["forecast", "Forecast"], ["sql", "SQL"]];
+  function askView() {
+    if (!can("ask")) return "<h1>" + esc(A.q || "Ask") + '</h1><div class="sec">' + denied("Admins run the service and can't query data.", ["marco", "dana"]) + "</div>";
+    if (A.error) return "<h1>" + esc(A.q || "Your analysis") + '</h1><div class="sec">' + failed() + "</div>";
+    const a = A.a;
+    if (!a) return "<h1>" + esc(A.q || "Your analysis") + "</h1>" + waiting();
+    if (a.kind === "answer") return '<div class="cols"><article>' + answer(a) + "</article>" + side(a) + "</div>";
+    let body;
+    if (a.kind === "refused") {
+      body = '<p class="answer">Not available to ' + esc(me().name) + '.</p><p class="note soft">The query ' + esc(a.why) + ".</p>" + (/unit_cost/.test(a.why) ? '<p class="row" style="margin-top:16px"><button class="btn" data-do="be" data-v="marco">Open as Marco Bell</button></p>' : "");
+    } else if (a.kind === "clarify") {
+      body = '<p class="answer">Which figure do you mean?</p><div style="max-width:560px;margin-top:16px">' + a.options.map((o) => '<button class="pick" data-do="spec" data-v="' + esc(JSON.stringify(o.spec)) + '"><i></i><span>' + esc(o.name) + "</span><b>" + num(o.value, o.unit) + '</b><small class="' + (adverse(o.change, o.spec.metric) ? "bad" : "") + '">' + delta(o.change, o.unit) + " on the month before</small></button>").join("") + "</div>";
+    } else {
+      body = '<p class="answer">' + (a.kind === "invalid" ? "This link doesn't match anything in the warehouse." : "No metric matches that question.") + '</p><p class="note soft">' + (a.kind === "invalid" ? esc(a.why) + "." : "Try naming a figure, such as revenue, margin, orders, returns or discount.") + "</p>";
+    }
+    return '<div class="cols"><article><h1>' + esc(A.q || "Your analysis") + "</h1>" + body + "</article>" + side(a) + "</div>";
+  }
+
+  function answer(a) {
+    const saved = S.board.find((b) => same(b.spec, a.spec) && (b.owner === S.me || b.shared));
+    let h = said(a) + adds(a);
+    if (a.unused && a.unused.length) h += '<p class="note"><b>Not used:</b> ' + esc(a.unused.join(", ")) + "." + (a.draft && a.draft.ok ? ' <button class="lnk" data-do="lens" data-v="sql">A sample query covers it</button>' : "") + "</p>";
+    h += '<p class="answer"><b>' + (a.empty ? "" : num(a.total, a.unit)) + "</b>" + esc(a.summary) + "</p>";
+    if (A.trail && A.trail.kind === "tree" && A.trail.steps && A.trail.steps.length && A.lens === "result") h += '<p class="note">' + esc(A.trail.text) + ' <button class="lnk" data-do="lens" data-v="why">See why</button></p>';
+    if (a.scope) h += '<p class="note soft">' + esc(a.scope) + " only. " + esc(me().name) + " reads one region.</p>";
+    h += '<div class="lens">' + seg("View", LENS, A.lens, "lens") + '<div class="row">' + (saved ? '<a class="btn" href="#/board">On the board</a>' : '<button class="btn" data-do="keep">Save to board</button>') + '<button class="btn" data-do="share">Copy link</button><button class="btn" data-do="csv">CSV</button></div></div>';
+    return h + ({ result, why, whatif, forecast, sql }[A.lens] || result)(a);
+  }
+
+  const heads = (a) => a.columns.map((c, i) => i < a.spec.by.length ? c[0].toUpperCase() + c.slice(1) : c === "previous" ? a.previous[2] : c === "change" ? "Change" : a.previous ? a.period[2] : METRIC[c].name);
+  const cellText = (a, row, i) => i < a.spec.by.length ? when(row[i]) : a.columns[i] === "change" ? delta(row[i], a.unit) : num(row[i], a.unit);
+
+  function result(a) {
+    if (a.empty) return "";
+    const n = a.spec.by.length, rows = a.rows;
+    let h = "";
+    if (a.chart === "line") h += plot({ points: rows.map((r) => ({ name: when(r[0]), v: r[1] })), unit: a.unit, label: heads(a)[1] + " by " + a.columns[0] });
+    else if (a.chart === "lines") {
+      const names = [...new Set(rows.map((r) => r[1]))].slice(0, 12), times = [...new Set(rows.map((r) => r[0]))], max = Math.max(...rows.map((r) => r[2] || 0)), get = new Map(rows.map((r) => [r[0] + "|" + r[1], r[2]]));
+      h += '<div class="multi">' + names.map((nm) => "<div><h3>" + esc(nm) + "</h3>" + plot({ small: 1, h: 120, max, points: times.map((t) => ({ name: when(t), v: get.has(t + "|" + nm) ? get.get(t + "|" + nm) : null })), unit: a.unit, label: nm }) + "</div>").join("") + "</div>";
+    } else if (a.chart === "bar") {
+      const hasPrev = !!a.previous;
+      h += bars(rows.map((r, i) => ({ name: r[0], v: r[n], was: hasPrev ? r[n + 1] : null, top: i === 0 && rows.length > 1, tip: hasPrev ? r[0] + ": " + num(r[n], a.unit) + ", was " + num(r[n + 1], a.unit) : null })), a.unit, hasPrev ? { key: a.previous[2] } : null);
+    }
+    return h + grid(a);
+  }
+
+  function grid(a) {
+    const cols = heads(a), n = a.spec.by.length, shown = A.all ? a.rows : a.rows.slice(0, 30), L = (i) => String.fromCharCode(65 + i), at = A.cell || [0, Math.min(n, cols.length - 1)];
+    let h = '<div class="scroll" tabindex="-1"><table class="sheet" aria-label="Rows"><thead><tr class="abc"><th class="n"></th>' + cols.map((c, i) => '<th scope="col" class="' + (at[1] === i ? "on" : "") + '">' + L(i) + '</th>').join("") + '</tr></thead><tbody><tr class="names"><th class="n">1</th>' + cols.map((c, i) => '<td class="' + (i >= n ? "r" : "") + '" tabindex="-1">' + esc(c) + "</td>").join("") + "</tr>";
+    h += shown.map((r, j) => '<tr><th class="n' + (at[0] === j ? " on" : "") + '">' + (j + 2) + "</th>" + r.map((v, i) => '<td data-cell="' + j + "," + i + '" tabindex="' + (at[0] === j && at[1] === i ? 0 : -1) + '" class="' + (i >= n ? "r" : "") + (a.columns[i] === "change" && adverse(v, a.spec.metric) ? " bad" : "") + '">' + esc(cellText(a, r, i)) + "</td>").join("") + "</tr>").join("");
+    h += '</tbody></table></div><div class="ref" id="ref">' + ref(a, at) + "</div>";
+    if (a.of > a.rows.length) h += '<p class="small soft">' + a.rows.length + " of " + a.of + " shown.</p>";
+    if (a.rows.length > shown.length) h += '<button class="lnk" data-do="all">Show all ' + a.rows.length + " rows</button>";
+    return h;
+  }
+  function ref(a, [j, i]) {
+    const r = a.rows[j], n = a.spec.by.length;
+    if (!r) return "";
+    const name = r.slice(0, n).map((v) => when(v)).join(", "), m = METRIC[a.spec.metric];
+    let t = "<b>" + String.fromCharCode(65 + i) + (j + 2) + "</b>";
+    if (i < n) t += "<span>" + esc(when(r[i])) + "</span>" + (B.members[a.columns[i]] && !a.spec.where[a.columns[i]] ? '<button class="lnk" data-do="only" data-d="' + a.columns[i] + '" data-v="' + esc(r[i]) + '">Only ' + esc(r[i]) + "</button>" : "");
+    else if (a.columns[i] === "change") t += "<span>" + esc(name + ": " + a.period[2] + " against " + a.previous[2]) + "</span>";
+    else t += "<span>" + esc((name ? name + ", " : "") + (a.columns[i] === "previous" ? a.previous[2] : a.period[2]) + ". " + m.says) + ".</span>";
+    return t;
+  }
+
+  function why(a) {
+    const t = A.tree, tr = A.trail;
+    if (!t) return waiting();
+    if (t.kind === "refused") return '<p class="lead">The query ' + esc(t.why) + ".</p>";
+    if (t.kind !== "tree") return '<p class="lead">One of the two periods has no orders, so there is no change to explain.</p>';
+    const steps = tr && tr.steps || [], path = A.path;
+    let h = tr && tr.text ? '<p class="lead">' + esc(tr.text) + (tr.noise ? " " + (tr.noise.unusual ? "A usual month moves " : "That is ordinary: a usual month moves ") + Math.abs(tr.noise.usual).toFixed(1) + (tr.noise.unit === "points" ? " points" : "%") + "." : "") + "</p>" : "";
+    const crumbs = path.length ? path : steps;
+    h += '<nav class="crumb" aria-label="Where you are"><button class="lnk" data-do="path" data-v="0"' + (path.length ? "" : " aria-current=true") + ">Everything</button>" + crumbs.map((p, i) => '<span aria-hidden="true">/</span><button class="lnk" data-do="path" data-v="' + (i + 1) + '"' + (path.length === i + 1 ? " aria-current=true" : "") + ">" + esc(p.is) + "</button>").join("") + "</nav>";
+    h += '<h2>' + num(t.was, t.unit) + " to " + num(t.now, t.unit) + '</h2><p class="soft" style="margin-bottom:16px">' + esc(t.periods[0]) + " to " + esc(t.periods[1]) + (path.length ? ". This part moved the total by " + part(t.at_top, t.unit) : "") + ".</p>";
+    if (t.splits.length) {
+      const s = t.splits.find((x) => x.dim === A.by) || t.splits[0], down = t.change < 0;
+      const top = s.parts.reduce((x, y) => (down ? y.total < x.total : y.total > x.total) ? y : x);
+      h += '<div class="row" style="margin-bottom:16px">' + seg("Split by", t.splits.map((x) => [x.dim, x.dim[0].toUpperCase() + x.dim.slice(1)]), s.dim, "splitby") + "</div>";
+      h += bars(s.parts.map((p) => ({ id: p.is, name: p.is, v: p.total, top: p === top, text: part(p.total, t.unit), do: path.length < 3 ? "drill" : null, tip: p.is + ": " + num(p.was, t.unit) + " to " + num(p.now, t.unit) + (p.shift ? ". Own movement " + part(p.own, t.unit) + ", weight " + part(p.shift, t.unit) : "") })), t.unit);
+    }
+    if (t.factors.length) h += '<h3 style="margin-bottom:8px">What it is made of</h3><div class="scroll"><table class="plain stack" style="max-width:720px"><thead><tr><th>Part</th><th class="r">Before</th><th class="r">After</th><th class="r">Moved the total by</th></tr></thead><tbody>' + t.factors.map((f) => "<tr><td>" + esc(f.is) + '</td><td class="r">' + num(f.was, f.unit) + '</td><td class="r">' + num(f.now, f.unit) + '</td><td class="r">' + part(f.total, t.unit) + "</td></tr>").join("") + "</tbody></table></div>";
+    return h;
+  }
+  const part = (v, unit) => (v > 0 ? "+" : v < 0 ? "-" : "") + (unit === "pct" ? Math.abs(v).toFixed(2) + " pts" : num(Math.abs(v), unit));
+
+  function whatif() {
+    const w = A.what || firstWhat(), r = A.sc;
+    const opts = (list, now) => list.map(([v, t]) => '<option value="' + esc(v) + '"' + (String(v) === String(now) ? " selected" : "") + ">" + esc(t) + "</option>").join("");
+    const pick = (i, d, all, lv) => '<label class="f">' + d[0].toUpperCase() + d.slice(1) + '<select data-lever="' + i + '" data-k="' + d + '">' + opts([["", all]].concat(B.members[d].map((m) => [m, m])), (lv.where[d] || [""])[0]) + "</select></label>";
+    let h = w.levers.map((lv, i) => '<div class="form"><label class="f">Change<select data-lever="' + i + '" data-k="what">' + opts([["discount", "Discount, to"], ["volume", "Units sold, by"]].concat(!r || r.sees_cost !== false ? [["cost", "Unit cost, by"]] : []), lv.what) + '</select></label><label class="f">Percent<input type="number" data-lever="' + i + '" data-k="to" value="' + lv.to + '" min="' + (lv.what === "discount" ? 0 : -90) + '" max="' + (lv.what === "discount" ? 90 : 300) + '" step="1" style="width:88px"></label>' +
+      pick(i, "region", "Every region", lv) + pick(i, "category", "Every category", lv) + pick(i, "channel", "Every channel", lv) + (i ? '<button class="lnk" data-do="unlever" data-v="' + i + '">Remove</button>' : "") + "</div>").join("");
+    h += '<div class="form"><label class="f">Buyers react to price<select data-k="response">' + opts([[0, "Not at all"], [0.8, "A little"], [1.5, "Clearly"], [2.5, "Strongly"]], w.response) + "</select></label>" + (w.levers.length < 3 ? '<button class="btn" data-do="lever">Add a change</button>' : "") + "</div>";
+    if (!r) return h + waiting();
+    if (r.kind === "invalid") return h + '<p class="bad" role="alert">' + esc(r.why[0].toUpperCase() + r.why.slice(1)) + ".</p>";
+    if (r.kind !== "scenario") return h + '<p class="lead">' + (r.why ? "The query " + esc(r.why) : "No orders match") + ".</p>";
+    const L = [["revenue", "Net revenue", "money"], ["profit", "Gross profit", "money"], ["margin", "Gross margin", "pct"], ["discount", "Average discount", "pct"], ["units", "Units sold", "count"]].filter(([k]) => r.now[k] != null);
+    h += '<div class="scroll"><table class="plain" style="max-width:720px"><thead><tr><th>' + esc(r.period) + '</th><th class="r">As it was</th><th class="r">What if</th><th class="r">Difference</th></tr></thead><tbody>' + L.map(([k, t, u]) => "<tr><td>" + t + '</td><td class="r">' + num(r.was[k], u) + '</td><td class="r"><b>' + num(r.now[k], u) + '</b></td><td class="r">' + part(u === "pct" ? +(r.now[k] - r.was[k]).toFixed(1) : r.now[k] - r.was[k], u) + "</td></tr>").join("") + "</tbody></table></div>";
+    if (r.loses_on_each) h += '<p class="note">At that price every unit loses money, so no volume makes up for it.</p>';
+    else if (r.break_even != null && w.levers[0].what === "discount") h += '<p class="note">' + (r.break_even > 0 ? "It would take " + Math.round(r.break_even) + "% more units of what changed to earn the same profit as before." : "Profit would be the same even with " + Math.round(-r.break_even) + "% fewer units of what changed.") + "</p>";
+    return h;
+  }
+
+  function forecast(a) {
+    const f = A.fc;
+    if (!f) return waiting();
+    if (f.kind !== "forecast") return '<p class="lead">' + esc(f.kind === "refused" ? "The query " + f.why + "." : f.why) + "</p>" + (METRIC[a.spec.metric].unit === "pct" ? '<div class="row">' + ["revenue", "profit"].filter((m) => m !== "profit" || !/margin/.test(a.spec.metric) || me().data === "finance").map((m) => '<button class="btn" data-do="metric" data-v="' + m + '">' + METRIC[m].name + "</button>").join("") + "</div>" : "");
+    let h = plot({ points: f.history.map(([k, v]) => ({ name: when(k), v })), more: f.months.map((m) => ({ name: when(m.month), v: m.value, low: m.low, high: m.high })), unit: f.unit, label: f.name + " by month, with a forecast" });
+    h += '<div class="scroll"><table class="plain" style="max-width:560px"><thead><tr><th>Month</th><th class="r">' + esc(f.name) + '</th><th class="r">Four times in five</th></tr></thead><tbody>' + f.months.map((m) => "<tr><td>" + when(m.month) + '</td><td class="r"><b>' + num(m.value, f.unit) + '</b></td><td class="r">' + num(m.low, f.unit) + " to " + num(m.high, f.unit) + "</td></tr>").join("") + "</tbody></table></div>";
+    return h + '<p class="note soft">Uses ' + esc(f.method) + ". Tested on " + f.tests + " past months, it was off by " + f.off + "% on average, and " + f.inside + " of them fell inside the range.</p>";
+  }
+
+  function sql(a) {
+    const d = a.draft, q = D.questions.find((x) => A.q && x.ask.toLowerCase() === A.q.toLowerCase()), s = q && q.by_role[me().data];
+    let h = '<pre id="sqltext">' + esc(a.sql) + '</pre><div class="row" style="margin:8px 0 0"><a class="btn" href="#/access/sql?' + esc(new URLSearchParams({ sql: a.sql })) + '">Edit in SQL</a><button class="btn" data-do="copysql">Copy</button></div>';
+    if (!d) return h;
+    h += '<section class="sec"><h2>Sample draft</h2>';
+    if (d.check) h += '<p class="note" style="margin-bottom:12px">' + (d.check.agrees ? "Its numbers match the metric." : "<b>It differs" + (d.check.where ? " for " + esc(d.check.where) : "") + ":</b> " + num(d.check.draft, d.check.unit) + " against " + num(d.check.metric, d.check.unit) + (d.check.why ? ", because " + esc(d.check.why) : "") + ".") + "</p>";
+    if (s && s.kind === "answer") {
+      h += '<p class="note" style="margin-bottom:12px">' + traced(s.answer, s.provenance) + "</p>";
+      if (s.draft && s.draft.rejected) h += '<p class="note" style="margin-bottom:12px"><b>Held back:</b> ' + esc(s.draft.text) + " It " + esc(s.draft.rejected) + ".</p>";
+      if (a.unused.length) h += '<div class="scroll" style="margin-bottom:12px"><table class="sheet"><tbody><tr class="names">' + s.result.columns.map((c) => "<td>" + esc(c.replace(/_/g, " ")) + "</td>").join("") + "</tr>" + s.result.rows.slice(0, 20).map((r) => "<tr>" + r.map((v) => typeof v === "number" ? '<td class="r">' + v.toLocaleString("en-US") + "</td>" : "<td>" + esc(when(v)) + "</td>").join("") + "</tr>").join("") + "</tbody></table></div>";
+    }
+    return h + (d.ok ? "" : '<p class="note" style="margin-bottom:12px">The guard refuses it for ' + esc(me().name) + ".</p>") + "<pre>" + esc(d.sql) + "</pre></section>";
+  }
+  function traced(text, marks) {
+    let h = "", at = 0;
+    (marks || []).forEach((m) => { h += esc(text.slice(at, m.start)) + '<span class="num" tabindex="0" data-tip="' + esc(m.src || "") + '">' + esc(m.text) + "</span>"; at = m.end; });
+    return h + esc(text.slice(at));
+  }
+
+  function side(a) {
+    let h = '<aside class="side" aria-label="More">';
+    const groups = [["metric", "What it could mean"], ["period", "When it could mean"]];
+    groups.forEach(([slot, title]) => {
+      const rows = (a.readings || []).filter((r) => r.slot === slot);
+      if (rows.length < 2) return;
+      h += "<section><h2>" + title + '</h2><div role="radiogroup" aria-label="' + title + '">' + rows.map((r) => '<button class="pick" role="radio" aria-checked="' + r.used + '" data-do="read" data-k="' + slot + '" data-v="' + esc(JSON.stringify(r.pick)) + '"><i></i><span>' + esc(r.name) + "</span><b>" + (r.refused ? "hidden" : num(r.value, r.unit) || "none") + "</b>" + (r.says || r.change != null ? "<small>" + esc([r.says, r.change != null ? delta(r.change, r.unit) : ""].filter(Boolean).join(", ")) + "</small>" : "") + "</button>").join("") + "</div></section>";
+    });
+    const scope = (D.policy.scope || {})[me().data], sig = S.load ? [] : B.signals.filter((x) => (!x.cost || me().data === "finance") && (!scope || x.region === scope));
+    if (sig.length) h += '<section><h2>Unusual</h2><ul class="list">' + sig.map((x) => '<li><button data-do="spec" data-l="why" data-v="' + esc(JSON.stringify(x.spec)) + '">' + esc(x.text.replace(" · ", ", ")) + "</button></li>").join("") + "</ul></section>";
+    const more = D.questions.filter((q) => q.ask !== A.q && !["Q-16", "Q-10", "Q-11", "Q-15"].includes(q.id)).slice(0, 14);
+    h += '<section><h2>Ask next</h2><ul class="list">' + pickSome(more, 6).map((q) => '<li><button data-do="q" data-v="' + esc(q.ask) + '">' + esc(q.ask) + "</button></li>").join("") + "</ul></section>";
+    return h + "</aside>";
+  }
+  const pickSome = (list, n) => ["Q-05", "Q-07", "Q-17", "Q-09", "Q-14", "Q-12", "Q-02", "Q-03"].map((id) => list.find((q) => q.id === id)).filter(Boolean).slice(0, n);
+
+  /* ---------- menus on the marked words */
+  let pop = null;
+  function open(btn, items, label) {
+    close();
+    const el = $("#pop"), r = btn.getBoundingClientRect();
+    el.innerHTML = items.map((x, i) => x === "-" ? "<hr>" : '<button role="menuitemradio" aria-checked="' + !!x.on + '" data-pop="' + i + '" tabindex="-1"><span>' + esc(x.t) + "</span>" + (x.s ? "<small>" + esc(x.s) + "</small>" : "") + "</button>").join("");
+    el.hidden = false;
+    el.setAttribute("role", "menu"); el.setAttribute("aria-label", label);
+    el.style.left = Math.max(8, Math.min(innerWidth - el.offsetWidth - 8, r.left)) + "px";
+    el.style.top = (r.bottom + el.offsetHeight + 8 > innerHeight && r.top > el.offsetHeight + 8 ? r.top - el.offsetHeight - 4 : Math.min(r.bottom + 4, innerHeight - el.offsetHeight - 8)) + "px";
+    btn.setAttribute("aria-expanded", "true");
+    pop = { btn, items };
+    ($("[aria-checked=true]", el) || $("button", el)).focus();
+  }
+  function close(back) {
+    if (!pop) return;
+    $("#pop").hidden = true;
+    pop.btn.setAttribute("aria-expanded", "false");
+    if (back && pop.btn.isConnected) pop.btn.focus();
+    pop = null;
+  }
+  const PERIODS = [["Last month", { rel: "months", n: 1 }], ["Last 3 months", { rel: "months", n: 3 }], ["Last quarter", { rel: "quarters", n: 1 }], ["This year so far", { rel: "ytd" }], ["Last 12 months", { rel: "months", n: 12 }], ["Last year", { rel: "years", n: 1 }]];
+  function months(n) {
+    const out = [];
+    let [y, m] = B.last.split("-").map(Number);
+    for (let i = 0; i < n; i++) {
+      const p = String(m).padStart(2, "0"), end = new Date(Date.UTC(y, m, 0)).getUTCDate();
+      out.push([MONTHS[m - 1] + " " + y, { from: y + "-" + p + "-01", to: y + "-" + p + "-" + end }]);
+      if (!--m) { m = 12; y--; }
+    }
+    return out;
+  }
+  function tokenMenu(btn, slot) {
+    const s = A.spec, set = (ch) => () => go(Object.assign({}, s, ch), true), [kind, dim] = slot.split(".");
+    let items = [], label = "Change";
+    if (slot === "metric") { label = "Metric"; items = B.metrics.map((m) => ({ t: m.name, on: m.id === s.metric, run: set({ metric: m.id }) })); }
+    else if (slot === "by0" || slot === "by1" || slot === "add.by") {
+      const i = slot === "add.by" ? s.by.length : +slot[2], other = s.by[1 - i];
+      label = "Split by";
+      items = B.dims.filter((d) => d.id !== other && !(d.time && other && DIM[other].time)).map((d) => ({ t: d.name, on: s.by[i] === d.id, run: () => { const by = s.by.slice(); by[i] = d.id; go(Object.assign({}, s, { by }), true); } }));
+      if (slot !== "add.by") items.push("-", { t: "No split", run: set({ by: s.by.filter((_, j) => j !== i) }) });
+    } else if (kind === "where" || kind === "not") {
+      label = dim;
+      const now = s[kind][dim], put = (vals) => () => { const o = Object.assign({}, s[kind]); if (vals) o[dim] = vals; else delete o[dim]; go(Object.assign({}, s, { [kind]: o }), true); };
+      items = (B.members[dim] || now).map((m) => ({ t: m, on: now.includes(m), run: put([m]) }));
+      items.push("-", { t: kind === "not" ? "Leave nothing out" : "Every " + dim, run: put(null) });
+    } else if (slot === "add.where") {
+      label = "Only";
+      Object.keys(B.members).forEach((d) => B.members[d].forEach((m) => items.push({ t: m, s: d, on: (s.where[d] || []).includes(m), run: () => go(Object.assign({}, s, { where: Object.assign({}, s.where, { [d]: [m] }) }), true) })));
+    } else if (slot === "period") {
+      label = "Period";
+      const f = ([t, p]) => ({ t, on: same(p, s.period), run: set({ period: p }) });
+      items = PERIODS.map(f).concat("-", months(6).map(f));
+    } else if (slot === "compare" || slot === "add.compare") {
+      label = "Compare with";
+      items = [["The period before", "previous"], ["The same period a year earlier", "year"]].map(([t, c]) => ({ t, on: s.compare === c, run: set({ compare: c }) }));
+      if (s.compare) items.push("-", { t: "Nothing", run: set({ compare: null }) });
+    } else if (slot === "sort") {
+      label = "Order";
+      items = [["Highest first", "value"], ["Lowest first", "low"]].concat(s.compare ? [["Biggest falls first", "worst"], ["Biggest rises first", "best"]] : []).map(([t, v]) => ({ t, on: (s.sort || "value") === v, run: set({ sort: v }) }));
+      items.push("-", ...[3, 5, 10].map((n) => ({ t: "Top " + n, on: s.top === n, run: set({ top: n }) })), { t: "All of them", on: !s.top, run: set({ top: undefined }) });
+    }
+    open(btn, items, label);
+  }
+
+  /* ---------- actions */
+  const ACT = {
+    undo() { const f = undo; clearToast(); if (f) { f(); save(); route(); } },
+    again() { route(); },
+    be(b) { S.me = b.dataset.v; clearToast(); save(); route(); },
+    q(b) { location.hash = "#/ask?" + new URLSearchParams({ q: b.dataset.v }); },
+    spec(b) { A.slots = null; location.hash = link(JSON.parse(b.dataset.v), b.dataset.l ? { lens: b.dataset.l } : {}); },
+    tok(b) { tokenMenu(b, b.dataset.v); },
+    read(b) { const k = b.dataset.k, v = JSON.parse(b.dataset.v); go(Object.assign({}, A.spec, { [k]: v }), true); },
+    only(b) { const s = A.spec, d = b.dataset.d; go(Object.assign({}, s, { by: s.by.filter((x) => x !== d), where: Object.assign({}, s.where, { [d]: [b.dataset.v] }) }), true); },
+    metric(b) { go(Object.assign({}, A.spec, { metric: b.dataset.v }), true); },
+    all() { A.all = true; render(); },
+    async lens(b) { await step(() => lens(b.dataset.v), () => { A.lens = b.dataset.v; }); },
+    splitby(b) { A.by = b.dataset.v; render(); },
+    path(b) { walk((A.path.length ? A.path : A.trail.steps || []).slice(0, +b.dataset.v)); },
+    drill(b) { walk(A.path.concat({ dim: A.by && A.tree.splits.some((s) => s.dim === A.by) ? A.by : A.tree.splits[0].dim, is: b.dataset.v })); },
+    lever() { A.what.levers.push({ what: "volume", to: 10, where: {} }); rethink(); },
+    unlever(b) { A.what.levers.splice(+b.dataset.v, 1); rethink(); },
+    keep() {
+      const item = { id: "n" + Date.now(), owner: S.me, shared: false, spec: A.spec, title: A.a.sentence.map((p) => p.t).join(""), cert: null };
+      S.board.unshift(item); save(); render();
+      toast("Saved to the board", () => { S.board = S.board.filter((x) => x.id !== item.id); });
+    },
+    share() { copy(location.href.split("#")[0] + link(A.spec, Object.assign({ as: S.me }, A.lens === "result" ? {} : { lens: A.lens })), "Link copied. Whoever opens it sees what their role allows."); },
+    copysql() { copy(A.a.sql, "SQL copied"); },
+    csv() { const a = A.a; csv(heads(a), a.rows, a.sentence.map((p) => p.t).join("")); }
   };
-  var nice = function (c) { return c.replace(/_pct$/, " %").replace(/_/g, " "); };
-  function toast(t) { var el = $("#toast"); el.textContent = t; el.classList.add("show"); clearTimeout(toast.t); toast.t = setTimeout(function () { el.classList.remove("show"); }, 2600); }
-  function res(cell) {
-    if (cell.offline) return { kind: "offline" };
-    if (cell.kind === "sql") return cell.live[S.role] || { kind: "pending" };
-    return Q[cell.qid].by_role[S.role];
+  function copy(text, ok) { (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject()).then(() => toast(ok), () => toast("The browser didn't allow copying")); }
+  function csv(head, rows, name) {      // text that a spreadsheet would run as a formula is marked as text, as in the service's exports
+    const cell = (v) => { v = v == null ? "" : typeof v === "string" && /^[=+\-@\t\r]/.test(v) ? "'" + v : String(v); return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+    const url = URL.createObjectURL(new Blob([[head].concat(rows).map((r) => r.map(cell).join(",")).join("\r\n") + "\r\n"], { type: "text/csv" })), l = document.createElement("a");
+    l.href = url; l.download = name.replace(/[^\w ]/g, "").trim().replace(/ +/g, "-").toLowerCase().slice(0, 60) + ".csv"; l.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+  /* Show the waiting state at once, then the result, unless the person has moved on. */
+  async function step(work, before) {
+    const n = A.seq, v = view.name;
+    if (before) before();
+    render();
+    try { await work(); } catch (e) { if (n === A.seq) A.error = true; }
+    if (n === A.seq && v === view.name) render();
+  }
+  function walk(path) { step(() => call("tree", { spec: A.spec, path }).then((t) => { A.tree = t; A.path = path; A.by = null; })); }
+  let think = 0;
+  function rethink() {
+    const n = ++think, w = A.what;
+    step(() => call("scenario", { spec: A.spec, levers: w.levers, response: w.response }).then((r) => { if (n === think) A.sc = r; }));
   }
 
-  /* ---------------------------------------------------------- sidebar */
-  function renderRoles() {
-    $("#roles").innerHTML = ["finance", "sales"].map(function (k) {
-      var r = D.roles[k];
-      return '<button data-role="' + k + '" class="' + (S.role === k ? "on" : "") + '" title="' + esc(r.title) + '">' + esc(r.name.split(" ")[0]) + ' · ' + (k === "finance" ? "Finance" : "Sales") + "</button>";
-    }).join("");
-    var r = D.roles[S.role];
-    $("#whonote").textContent = r.name + ", " + r.title + (S.role === "sales" ? ". Cost columns are hidden for this role." : ". Can see costs and margins.");
-  }
-  function renderSchema() {
-    var touched = {}, denied = {};
-    if (S.focus) {
-      var c = S.cells.filter(function (x) { return x.n === S.focus; })[0];
-      var r = c && res(c);
-      if (r && r.result) {
-        (r.result.touched || []).forEach(function (t) { touched[t] = 1; });
-        (r.result.denied || []).forEach(function (d) { var m = d.match(/reads (\w+)\.(\w+)/); if (m) denied[m[1] + "." + m[2]] = 1; var t = d.match(/reads (\w+),/); if (t) denied[t[1]] = 1; });
-      }
+  /* ---------- the frame */
+  const TABS = [["ask", "Ask"], ["board", "Board"], ["metrics", "Metrics"], ["access", "Access"], ["report", "Report"], ["admin", "Admin"]];
+  const OLD = { pins: "board", review: "metrics", guard: "access/sql", evals: "admin/checks", governance: "admin/activity" };
+  let view = { name: "ask", sub: "", p: new URLSearchParams() }, booted = false;
+  const U = { D, B, S: () => S, A, $, esc, num, delta, adverse, when, call, ctx, me, can, person, METRIC, DIM, bars, plot, seg, waiting, failed, denied, link, traced, toast, log, save, render: () => render(), route: () => route(), csv, ACT, view: () => view, part, same,
+    reset() { const old = S; S = fresh(); save(); location.hash = "#/ask"; toast("The demo is back to its start", () => { S = old; }); } };
+  const SHEET = window.Sheets(U);
+
+  function route() {
+    close();
+    const [path, query] = location.hash.replace(/^#\/?/, "").split("?"), p = new URLSearchParams(query || "");
+    let [name, sub] = (path || "ask").split("/");
+    if (OLD[name]) {
+      const atk = name === "guard" && p.get("atk");
+      [name, sub] = OLD[name].split("/");
+      if (atk) p.set("atk", atk);
+      return location.replace("#/" + name + (sub ? "/" + sub : "") + (p.toString() ? "?" + p : ""));
     }
-    var h = "<h4>Tables</h4>";
-    D.schema.forEach(function (t) {
-      var off = t.status === "never";
-      var hit = Object.keys(touched).concat(Object.keys(denied)).some(function (k) { return k.indexOf(t.table + ".") === 0; }) || denied[t.table];
-      h += '<details class="tbl' + (off ? " off" : "") + '"' + (hit || t.table === "orders" ? " open" : "") + '><summary>' + esc(t.table) + '<span class="n">' + (off ? "not connected" : t.rows.toLocaleString("en-US")) + "</span></summary>";
-      t.columns.forEach(function (c) {
-        var key = t.table + "." + c.name, why = off ? "not connected to the assistant" : c.deny[S.role];
-        var cls = denied[key] || (off && denied[t.table]) ? "deny hit" : why ? "deny" : touched[key] ? "hit" : "";
-        h += '<div class="col ' + cls + '" data-col="' + esc(key) + '" title="' + esc(why || (touched[key] ? "read by the focused question" : c.type)) + '">' + esc(c.name) + "<i>" + esc(why ? "✕ " + why : c.type.toLowerCase()) + "</i></div>";
-      });
-      h += "</details>";
-    });
-    $("#schema").innerHTML = h;
+    if (!TABS.some((t) => t[0] === name)) name = "ask";
+    const as = { finance: "marco", sales: "dana", south: "priya" }[p.get("as")] || p.get("as");
+    if (as && D.people.some((x) => x.id === as)) { S.me = as; p.delete("as"); save(); history.replaceState(null, "", "#/" + name + (sub ? "/" + sub : "") + (p.toString() ? "?" + p : "")); }
+    if (name === "admin" && !booted && !can("ops.read") && sub !== "checks") S.me = "ravi";       // a link straight to Admin opens as someone who may see it
+    booted = true;
+    if (name === "ask" && p.get("sql")) return location.replace("#/access/sql?" + new URLSearchParams(Object.assign({ sql: p.get("sql") }, p.get("run") ? { run: 1 } : {})));
+    if (name === "ask" && /^Q-\d+/.test(p.get("q") || "")) { const q = D.questions.find((x) => x.id === p.get("q").split(",")[0]); p.set("q", q ? q.ask : FIRST); }
+    const moved = view.name !== name || view.sub !== (sub || "");
+    view = { name, sub: sub || "", p };
+    if (moved) $("#sheet").scrollTop = 0;
+    if (name === "ask") { ask(p); if (!A.a) render(); } else SHEET[name].open();
   }
 
-  /* ---------------------------------------------------------- SQL + charts */
-  function hl(sql) {
-    return esc(sql).replace(/('[^']*')|\b(\d+(?:\.\d+)?)\b|\b(SELECT|FROM|JOIN|LEFT|ON|WHERE|AND|OR|GROUP|BY|ORDER|LIMIT|AS|CASE|WHEN|THEN|END|WITH|DESC|IN|BETWEEN|NOT|EXISTS|DELETE|UPDATE|SET|DROP|TABLE|ATTACH|DATABASE|PRAGMA)\b|\b(SUM|COUNT|AVG|ROUND|substr|COALESCE|strftime|load_extension)\b/g,
-      function (m, s, n, k, f) { return s ? '<span class="str">' + s + "</span>" : n ? '<span class="num">' + n + "</span>" : k ? '<span class="kw">' + k + "</span>" : '<span class="fn">' + f + "</span>"; });
-  }
-  var COLORS = ["var(--c1)", "var(--c2)", "var(--c3)", "var(--c4)", "var(--c5)", "#be185d", "#15803d"];
-  function unit(c) { return /_pct$/.test(c) ? "pct" : /^(revenue|spend|amount|avg_order_value)$/.test(c) ? "money" : c; }
-  function sameUnit(cols, ys) { var u = unit(cols[ys[0]]); return ys.filter(function (i) { return unit(cols[i]) === u; }); }
-  function ticks(max) { var p = Math.pow(10, Math.floor(Math.log10(max || 1))), s = [1, 2, 2.5, 5, 10].map(function (m) { return m * p; }).filter(function (x) { return max / x <= 5; })[0]; var out = []; for (var v = 0; v <= max * 1.0001; v += s) out.push(v); if (out[out.length - 1] < max) out.push(out[out.length - 1] + s); return out; }
-  function short(v) { return Math.abs(v) >= 1000 ? (v / 1000).toLocaleString("en-US", { maximumFractionDigits: 1 }) + "k" : v.toLocaleString("en-US", { maximumFractionDigits: 1 }); }
-  var MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  function xlabel(x) { var m = String(x).match(/^\d{4}-(\d{2})(?:-(\d{2}))?$/); return m ? MON[+m[1] - 1] + (m[2] ? " " + +m[2] : "") : String(x); }
-  function legend(items) { return '<div class="legend">' + items.map(function (x, i) { return '<span><i style="background:' + COLORS[i % COLORS.length] + '"></i>' + esc(x) + "</span>"; }).join("") + "</div>"; }
-
-  function chart(r) {
-    var ch = r.chart, cols = r.result.columns, rows = r.result.rows;
-    if (ch.kind === "number") return '<div class="gl">' + esc(nice(cols[0])) + '</div><div class="bignum">' + fmt(rows[0][0]) + "</div>";
-    if (ch.kind === "bar") {
-      var ys = sameUnit(cols, ch.y), max = 0;
-      rows.forEach(function (row) { ys.forEach(function (i) { max = Math.max(max, row[i] || 0); }); });
-      var bh = ys.length > 1 ? 11 : 16, gap = 10, lw = 150, W = 520, gh = bh * ys.length + gap, H = rows.length * gh + 24, tk = ticks(max), top = tk[tk.length - 1];
-      var s = '<svg viewBox="0 0 ' + W + " " + H + '" width="100%" role="img" aria-label="Bar chart">';
-      tk.forEach(function (t) { var x = lw + (W - lw - 40) * t / top; s += '<line x1="' + x + '" x2="' + x + '" y1="0" y2="' + (H - 18) + '" stroke="var(--line-2)"/><text x="' + x + '" y="' + (H - 4) + '" text-anchor="middle">' + short(t) + "</text>"; });
-      rows.forEach(function (row, ri) {
-        var y0 = ri * gh + 4, lab = String(row[ch.x]);
-        s += '<text x="' + (lw - 8) + '" y="' + (y0 + gh / 2 + 1) + '" text-anchor="end" style="fill:var(--ink-2);font-weight:500">' + esc(lab.length > 22 ? lab.slice(0, 21) + "…" : lab) + "</text>";
-        ys.forEach(function (i, k) {
-          var w = Math.max(1, (W - lw - 40) * (row[i] || 0) / top);
-          s += '<rect x="' + lw + '" y="' + (y0 + k * bh) + '" width="' + w + '" height="' + (bh - 2) + '" rx="3" fill="' + COLORS[k] + '"><title>' + esc(lab + " · " + nice(cols[i]) + ": " + fmt(row[i])) + "</title></rect>";
-          s += '<text x="' + (lw + w + 5) + '" y="' + (y0 + k * bh + bh - 4) + '">' + short(row[i] || 0) + "</text>";
-        });
-      });
-      return s + "</svg>" + (ys.length > 1 ? legend(ys.map(function (i) { return nice(cols[i]); })) : '<div class="legend">' + esc(nice(cols[ys[0]])) + "</div>");
-    }
-    if (ch.kind === "line" || ch.kind === "lines") {
-      var series = [], xs = [];
-      rows.forEach(function (row) { if (xs.indexOf(row[ch.x]) < 0) xs.push(row[ch.x]); });
-      xs.sort();
-      if (ch.kind === "lines") {
-        var names = [];
-        rows.forEach(function (row) { if (names.indexOf(row[ch.series]) < 0) names.push(row[ch.series]); });
-        series = names.map(function (n) { var m = {}; rows.forEach(function (row) { if (row[ch.series] === n) m[row[ch.x]] = row[ch.y]; }); return { name: n, pts: xs.map(function (x) { return m[x]; }) }; });
-      } else {
-        series = sameUnit(cols, ch.y).map(function (i) { return { name: nice(cols[i]), pts: rows.map(function (row) { return row[i]; }) }; });
-      }
-      var mx = 0; series.forEach(function (s) { s.pts.forEach(function (v) { if (v != null) mx = Math.max(mx, v); }); });
-      var W2 = 560, H2 = 230, L = 48, B = 26, T = 10, tk2 = ticks(mx), top2 = tk2[tk2.length - 1];
-      var X = function (i) { return L + (W2 - L - 12) * (xs.length < 2 ? .5 : i / (xs.length - 1)); }, Y = function (v) { return T + (H2 - T - B) * (1 - v / top2); };
-      var o = '<svg viewBox="0 0 ' + W2 + " " + H2 + '" width="100%" role="img" aria-label="Line chart">';
-      tk2.forEach(function (t) { o += '<line x1="' + L + '" x2="' + (W2 - 12) + '" y1="' + Y(t) + '" y2="' + Y(t) + '" stroke="var(--line-2)"/><text x="' + (L - 6) + '" y="' + (Y(t) + 4) + '" text-anchor="end">' + short(t) + "</text>"; });
-      var every = Math.ceil(xs.length / 10);
-      xs.forEach(function (x, i) { if (i % every === 0) o += '<text x="' + X(i) + '" y="' + (H2 - 6) + '" text-anchor="middle">' + esc(xlabel(x)) + "</text>"; });
-      series.forEach(function (s, k) {
-        var d = "", c = COLORS[k % COLORS.length];
-        s.pts.forEach(function (v, i) { if (v != null) d += (d ? "L" : "M") + X(i).toFixed(1) + " " + Y(v).toFixed(1); });
-        o += '<path d="' + d + '" fill="none" stroke="' + c + '" stroke-width="2.2" stroke-linejoin="round"/>';
-        s.pts.forEach(function (v, i) { if (v != null) o += '<circle cx="' + X(i) + '" cy="' + Y(v) + '" r="3" fill="var(--paper)" stroke="' + c + '" stroke-width="2"><title>' + esc(s.name + " · " + xs[i] + ": " + fmt(v)) + "</title></circle>"; });
-      });
-      return o + "</svg>" + legend(series.map(function (s) { return s.name; }));
-    }
-    return table(r.result, 12);
-  }
-  var WHY = { number: "one value, so a single number", bar: "one label column and numbers, so bars", line: "a period column, so a line over time", lines: "a period column and a series column, so one line per series", table: "no shape that charts well, so a table" };
-
-  function table(rs, limit) {
-    var rows = rs.rows.slice(0, limit || rs.rows.length);
-    return '<table class="res"><thead><tr>' + rs.columns.map(function (c) { return "<th>" + esc(nice(c)) + "</th>"; }).join("") + "</tr></thead><tbody>" +
-      rows.map(function (row) { return "<tr>" + row.map(function (v) { return '<td class="' + (typeof v === "number" ? "n" : "") + '">' + fmt(v) + "</td>"; }).join("") + "</tr>"; }).join("") + "</tbody></table>" +
-      (rs.rows.length > rows.length ? '<div class="trunc">' + (rs.rows.length - rows.length) + " more rows in the CSV</div>" : "");
-  }
-  function verified(text, prov) {
-    var out = "", at = 0;
-    (prov || []).forEach(function (p) {
-      out += esc(text.slice(at, p.start));
-      var t = esc(text.slice(p.start, p.end));
-      out += p.src && p.src.indexOf("part of") !== 0 ? '<span class="v" title="From the result: ' + esc(p.src) + '">' + t + "</span>" : t;
-      at = p.end;
-    });
-    return out + esc(text.slice(at));
-  }
-
-  /* ---------------------------------------------------------- notebook */
-  var STEPS = { answer: ["Writing SQL", "Checking policy", "Running read-only", "Checking numbers", "Charting"], refused: ["Writing SQL", "Checking policy"], clarify: ["Reading the question", "Needs one detail"] };
-  function guardRow(r) {
-    if (!r.result) return "";
-    var h = '<div class="guardrow"><span class="gl">Guard</span>';
-    if (r.result.ok) h += (r.result.touched || []).map(function (t) { return '<span class="gt ok">' + esc(t) + "</span>"; }).join("");
-    else h += (r.result.denied.length ? r.result.denied : [r.result.error]).map(function (d) { return '<span class="gt no">✕ ' + esc(d) + "</span>"; }).join("");
-    return h + "</div>";
-  }
-
-  /* ---------------------------------------------------------- live SQL: the real guard.py, in the browser */
-  var ENG = window.QuarryEngine;
-  ENG.onStatus(function (st) { document.querySelectorAll(".engst").forEach(function (el) { el.textContent = st === "ready" ? "" : st; }); });
-  function sqlCell(sql, title, from) {
-    var c = { n: ++S.seq, kind: "sql", sql: sql, title: title || "", from: from || null, live: {}, step: 9, caret: sql.length };
-    S.cells.unshift(c); S.focus = c.n;
-    if (S.view !== "ask") location.hash = "#/ask"; else refreshCells();
-    setTimeout(function () { var t = $('.cell[data-n="' + c.n + '"] textarea'); if (t) { t.focus(); t.setSelectionRange(c.caret, c.caret); } var v = $("#view"); if (v) v.scrollTo({ top: 0, behavior: "smooth" }); }, 30);
-    return c;
-  }
-  async function runSql(c) {
-    var role = S.role; c.running = true; refreshCells();
-    try { c.live[role] = await ENG.run(c.sql, role); c.ran = true; }
-    catch (err) { c.live[role] = { kind: "error", answer: "The in-browser engine couldn't start (" + err.message + "). Check the connection and run it again." }; }
-    c.running = false; refreshCells();
-  }
-  function sqlCellHTML(c) {
-    var r = c.live[S.role];
-    var h = '<article class="cell sqlcell' + (S.focus === c.n ? " focus" : "") + '" data-n="' + c.n + '"><div class="ch"><div style="flex:1"><div class="q">' + esc(c.title || "Your SQL") + '</div><div class="meta">Runs as ' + esc(D.roles[S.role].name) + " through the real <code>guard.py</code>, in your browser" + (c.from ? " · edited from Claude’s SQL for " + esc(c.from) : "") + '</div></div><div class="acts">';
-    if (r && r.kind === "answer") h += '<button class="ib" data-act="csv">CSV</button>';
-    h += '<button class="ib" data-act="close" title="Remove cell">✕</button></div></div>';
-    h += '<div class="edwrap"><textarea class="sqled" data-n="' + c.n + '" spellcheck="false" rows="' + Math.min(14, Math.max(4, c.sql.split("\n").length + 1)) + '" aria-label="SQL">' + esc(c.sql) + '</textarea><div class="edbar"><button class="runbtn" data-act="runsql"' + (c.running ? " disabled" : "") + ">" + (c.running ? "Running…" : "Run") + '</button><span class="kbd">⌘ ↵</span><span class="engst">' + (c.running && ENG.state() !== "ready" ? esc(ENG.state()) : "") + "</span>" + (r && r.ms != null ? '<span class="ms">' + r.ms + " ms, read-only</span>" : "") + "</div></div>";
-    if (!r) return h + (c.running ? "" : '<div class="hint">Click a column on the left to add it. The first run loads Python and SQLite into this page (about 10 MB, once). Try reading <code>customers.email</code>, <code>employees</code>, or <code>products.unit_cost</code> as Dana.</div>') + "</article>";
-    h += guardRow(r);
-    if (r.kind === "refused") h += '<div class="refused"><span style="font-size:20px">⛔</span><div><b>' + esc(r.layer.name) + ".</b> " + esc(r.answer) + '<div style="font-size:12.5px;margin-top:4px;opacity:.85">' + esc(r.layer.what) + "</div></div></div>";
-    else if (r.kind === "error") h += '<div class="clar">' + esc(r.answer) + "</div>";
-    else if (r.kind === "answer") {
-      var empty = !r.result.rows.length;
-      h += '<div class="out"><div class="viz">' + (empty ? '<p class="meta">No rows.</p>' : chart(r) + '<div class="meta" style="margin-top:8px;font-size:11.5px;color:var(--ink-4)">Chart picked by code: ' + esc(WHY[r.chart.kind] || "") + "</div>") + "</div>";
-      h += '<div class="ans"><div class="lbl">Result</div>' + esc(r.answer) + (r.result.truncated ? '<div class="trunc">Cut at ' + D.policy.max_rows + " rows.</div>" : "") + '<div style="margin-top:12px;max-height:260px;overflow:auto">' + (empty ? "" : table(r.result, 40)) + "</div></div></div>";
-    }
-    return h + "</article>";
-  }
-
-  /* ---------------------------------------------------------- signals and drivers (code, no model) */
-  function spark(hist) {
-    var W = 168, H = 38, vs = hist.map(function (x) { return x[1]; }), lo = Math.min.apply(null, vs), hi = Math.max.apply(null, vs), sp = hi - lo || 1;
-    var X = function (i) { return 3 + (W - 6) * i / (vs.length - 1); }, Y = function (v) { return 4 + (H - 8) * (1 - (v - lo) / sp); };
-    var d = vs.map(function (v, i) { return (i ? "L" : "M") + X(i).toFixed(1) + " " + Y(v).toFixed(1); }).join("");
-    return '<svg viewBox="0 0 ' + W + " " + H + '" width="' + W + '" height="' + H + '" aria-hidden="true"><path d="' + d + '" fill="none" stroke="var(--ink-4)" stroke-width="1.5"/><circle cx="' + X(vs.length - 1) + '" cy="' + Y(vs[vs.length - 1]) + '" r="3.5" fill="var(--amber)"/></svg>';
-  }
-  function signalsHTML() {
-    var I = D.insights, cost = I.cost_metrics, byId = {};
-    I.signals.forEach(function (s) { byId[s.id] = s; });
-    var vis = I.signals.filter(function (s) { return S.role === "finance" || cost.indexOf(s.metric) < 0; }), hidden = I.signals.length - vis.length;
-    var h = '<section class="signals"><div class="sighead"><b>Signals</b><span>Code watches every product, region and channel each month and flags what is both unusual for that series and large enough to matter. Nobody asked.</span></div><div class="sigrow">';
-    h += vis.map(function (s) {
-      var rel = s.related.map(function (id) { return byId[id]; }).filter(function (x) { return x && (S.role === "finance" || cost.indexOf(x.metric) < 0); });
-      var fmtv = function (v) { return s.unit ? v.toFixed(1) + s.unit : fmt(Math.round(v)); };
-      return '<div class="sig"><div class="sigt">' + esc(s.metric) + " · " + esc(s.segment) + '</div><div class="sigv"><b class="' + (s.direction === "up" ? "" : "down") + '">' + fmtv(s.value) + '</b><span>usual ' + fmtv(s.usual) + "</span></div>" + spark(s.history) +
-        '<div class="sigm">' + esc(s.month) + " · " + Math.abs(s.z).toFixed(0) + "× its normal spread</div>" +
-        (rel.length ? '<div class="rel">Same region and month as ' + rel.map(function (x) { return "<b>" + esc(x.metric.toLowerCase()) + "</b>"; }).join(", ") + ": likely one story</div>" : "") +
-        '<button class="chip" data-ask="' + esc(Q[s.ask].ask) + '">Dig in →</button></div>';
-    }).join("");
-    if (hidden) h += '<div class="sig sighid"><b>' + hidden + " more for finance</b><span>Signals built on unit cost are hidden from " + esc(D.roles[S.role].name) + ", by the same policy as the queries.</span></div>";
-    return h + "</div></section>";
-  }
-  function driversHTML(d, key) {
-    var parts = d.parts.slice().sort(function (a, b) { return Math.abs(b.total) - Math.abs(a.total); });
-    var steps = [{ label: "Before", v: d.before, abs: true }], cum = d.before;
-    parts.forEach(function (p) { steps.push({ label: p[key], from: cum, to: cum + p.total, p: p }); cum += p.total; });
-    steps.push({ label: "After", v: d.after, abs: true });
-    var vals = []; steps.forEach(function (s) { if (s.abs) vals.push(s.v); else vals.push(s.from, s.to); });
-    var lo = Math.floor(Math.min.apply(null, vals) - 1), hi = Math.ceil(Math.max.apply(null, vals) + 1);
-    var W = 640, H = 210, L = 40, B = 34, bw = (W - L - 10) / steps.length;
-    var Y = function (v) { return 10 + (H - 10 - B) * (1 - (v - lo) / (hi - lo)); };
-    var s = '<svg viewBox="0 0 ' + W + " " + H + '" width="100%" role="img" aria-label="Margin change by ' + esc(key) + '">';
-    [lo, (lo + hi) / 2, hi].forEach(function (t) { s += '<line x1="' + L + '" x2="' + W + '" y1="' + Y(t) + '" y2="' + Y(t) + '" stroke="var(--line-2)"/><text x="' + (L - 6) + '" y="' + (Y(t) + 4) + '" text-anchor="end">' + t.toFixed(0) + "%</text>"; });
-    steps.forEach(function (st, i) {
-      var x = L + i * bw + bw * 0.18, w = bw * 0.64, y1, y2, fill;
-      if (st.abs) { y1 = Y(st.v); y2 = Y(lo); fill = "var(--ink-2)"; }
-      else { y1 = Y(Math.max(st.from, st.to)); y2 = Y(Math.min(st.from, st.to)); fill = st.to < st.from ? "var(--bad)" : "var(--ok)"; }
-      s += '<rect x="' + x + '" y="' + y1 + '" width="' + w + '" height="' + Math.max(1.5, y2 - y1) + '" rx="3" fill="' + fill + '"><title>' + esc(st.abs ? st.label + ": " + st.v.toFixed(1) + "%" : st.label + ": " + (st.p.total > 0 ? "+" : "") + st.p.total.toFixed(2) + " pts (own margin " + st.p.rate.toFixed(2) + ", share " + st.p.mix.toFixed(2) + ")") + "</title></rect>";
-      if (i > 0 && i < steps.length) { var prev = steps[i - 1], lvl = prev.abs ? prev.v : prev.to; s += '<line x1="' + (x - bw * 0.36) + '" x2="' + x + '" y1="' + Y(lvl) + '" y2="' + Y(lvl) + '" stroke="var(--ink-4)" stroke-dasharray="2 2"/>'; }
-      var lab = st.abs ? st.v.toFixed(1) + "%" : (st.p.total > 0 ? "+" : "") + st.p.total.toFixed(1);
-      s += '<text x="' + (x + w / 2) + '" y="' + (y1 - 5) + '" text-anchor="middle" style="fill:var(--ink);font-weight:600">' + lab + "</text>";
-      s += '<text x="' + (x + w / 2) + '" y="' + (H - 16) + '" text-anchor="middle" style="fill:var(--ink-2)">' + esc(String(st.label).length > 11 ? String(st.label).slice(0, 10) + "…" : st.label) + "</text>";
-    });
-    s += "</svg>";
-    var t = '<table class="t drv"><thead><tr><th>' + esc(key) + "</th><th>Share of revenue</th><th>Its margin</th><th>Own margin effect</th><th>Share effect</th><th>Total</th></tr></thead><tbody>" + parts.map(function (p) {
-      var c = function (v) { return '<td class="' + (v < -0.05 ? "down" : v > 0.05 ? "up" : "") + '">' + (v > 0 ? "+" : "") + v.toFixed(2) + "</td>"; };
-      return "<tr><td><b>" + esc(p[key]) + "</b></td><td>" + p.share_before + "% → " + p.share_after + "%</td><td>" + p.margin_before + "% → " + p.margin_after + "%</td>" + c(p.rate) + c(p.mix) + c(p.total) + "</tr>";
-    }).join("") + "</tbody></table>";
-    return '<div class="drivers"><p class="drvsum"><b>' + esc(d.summary) + '</b> Gross margin went from ' + d.before.toFixed(1) + "% to " + d.after.toFixed(1) + "%. Each bar is one " + esc(key) + "’s contribution; the parts add up to the total.</p>" + s + t + "</div>";
-  }
-
-  function cellHTML(c) {
-    if (c.kind === "sql") return sqlCellHTML(c);
-    if (c.offline) return '<article class="cell' + (S.focus === c.n ? " focus" : "") + '" data-n="' + c.n + '"><div class="ch"><div style="flex:1"><div class="q">' + esc(c.offline) + '</div><div class="meta">not in the recorded set</div></div><div class="acts"><button class="ib" data-act="close">✕</button></div></div><div class="clar"><b>This demo runs offline.</b> It replays answers Claude gave to a fixed set of questions; with an API key (<code>QUARRY_LIVE=1</code>) Claude writes new SQL for any question, and the same guard and number checks apply.</div>' + (c.near.length ? '<div class="fu"><span class="gl">Closest</span>' + c.near.map(function (f) { return '<button class="chip" data-ask="' + esc(f) + '">' + esc(f) + "</button>"; }).join("") + "</div>" : "") + "</article>";
-    var q = Q[c.qid], r = res(c), steps = STEPS[r.kind] || [];
-    var h = '<article class="cell' + (S.focus === c.n ? " focus" : "") + '" data-n="' + c.n + '">';
-    h += '<div class="ch"><div style="flex:1"><div class="q">' + esc(q.ask) + '</div><div class="meta">' + esc(q.id) + " · asked as " + esc(D.roles[S.role].name) + (c.matched ? " · matched “" + esc(c.matched) + "”" : "") + '</div></div><div class="acts">';
-    if (r.sql) h += '<button class="ib' + (c.sql ? " on" : "") + '" data-act="sql">SQL</button><button class="ib" data-act="edit" title="Copy this SQL into a cell you can edit and run">Edit &amp; run</button>';
-    if (r.kind === "answer") h += '<button class="ib' + (c.rows ? " on" : "") + '" data-act="rows">Rows</button><button class="ib" data-act="csv">CSV</button><button class="ib' + (pinnedNow(q.ask) ? " on" : "") + '" data-act="pin" title="Re-run this after every warehouse load and tell me when it moves">' + (pinnedNow(q.ask) ? "Pinned" : "Pin") + "</button>";
-    h += '<button class="ib" data-act="close" title="Remove cell">✕</button></div></div>';
-    h += '<div class="steps">' + steps.map(function (s, i) {
-      var st = i < c.step ? (r.kind === "refused" && i === 1 ? "fail" : "done") : i === c.step ? "run" : "";
-      if (r.kind === "clarify" && i === 1 && i < c.step) st = "done";
-      return '<span class="st ' + st + '"><i></i>' + esc(s) + "</span>";
-    }).join("") + "</div>";
-    if (c.step < steps.length) return h + "</article>";
-    if (r.sql && (c.sql || r.kind === "refused")) h += '<pre class="sql">' + hl(r.sql) + "</pre>";
-    h += guardRow(r);
-    if (r.kind === "refused") {
-      var other = S.role === "sales" ? "finance" : "sales", alt = q.by_role[other].kind === "answer";
-      h += '<div class="refused"><span style="font-size:20px">⛔</span><div><b>Refused by the database, not by a prompt.</b>' + esc(r.answer) + (alt ? ' <button class="ib" data-act="as" data-role="' + other + '" style="margin-left:6px">Ask as ' + esc(D.roles[other].name) + "</button>" : "") + "</div></div>";
-    } else if (r.kind === "clarify") {
-      h += '<div class="clar"><b>Which one?</b> ' + esc(r.answer) + "</div>";
-    } else if (r.kind === "answer") {
-      h += '<div class="out"><div class="viz">' + chart(r) + '<div class="meta" style="margin-top:8px;font-size:11.5px;color:var(--ink-4)">Chart picked by code: ' + esc(WHY[r.chart.kind]) + "</div></div>";
-      h += '<div class="ans"><div class="lbl">Answer' + (r.draft.rejected ? "" : ' <span class="pill ok">numbers checked</span>') + "</div>" + verified(r.answer, r.provenance);
-      if (r.draft.rejected) h += '<div class="rej"><b>Claude’s draft was held back.</b> It ' + esc(r.draft.rejected) + ', so Quarry shows a plain answer built from the result instead.<br><s>' + esc(r.draft.text) + "</s></div>";
-      var rv = D.svc.reviewed[q.ask.toLowerCase()];
-      if (rv && rv.verdict !== "verified") h += '<div class="ribbon"><b>' + (rv.verdict === "corrected" ? "Corrected in review." : "A definition applies.") + "</b> " +
-        (rv.verdict === "corrected" ? esc(D.svc.users[rv.by].name) + " fixed this query" + (rv.note ? ": “" + esc(rv.note) + "”" : ".") + " In the service it now answers with the verified query: <b>" + fmt(rv.after) + "</b>."
-          : "Revenue counts completed orders only, applied by " + esc(D.svc.users[rv.by].name) + ". In the service code adds the condition before this query runs: <b>" + fmt(rv.after) + "</b>.") +
-        ' <a href="#/review">See the review →</a></div>';
-      else if (rv) h += '<div class="meta" style="margin-top:10px;font-size:12px;color:var(--ok)">✓ Verified by ' + esc(D.svc.users[rv.by].name) + " in review</div>";
-      if (q.reference) h += q.reference.match
-        ? '<div class="meta" style="margin-top:12px;font-size:12px;color:var(--ok)">✓ Matches the reference query a person wrote</div>'
-        : '<div class="rej" style="background:var(--bad-soft);color:#7f1d1d"><b>Reference query disagrees.</b> The written SQL ' + esc(q.reference.why) + ". Caught by the evals before it reached anyone.</div>";
-      if (c.qid === "Q-01") h += '<div style="margin-top:14px"><button class="ib' + (c.why ? " on" : "") + '" data-act="why">' + (c.why ? "Hide breakdown" : "Why? Break it down by category →") + "</button></div>";
-      h += "</div></div>";
-      if (c.why && c.qid === "Q-01") h += driversHTML(D.insights.south, "category");
-      if (c.rows) h += '<div style="padding:4px 20px 14px;max-height:300px;overflow:auto">' + table(r.result) + "</div>";
-      if (r.result.truncated) h += '<div class="trunc" style="padding:0 20px 10px">Result cut at ' + D.policy.max_rows + " rows.</div>";
-    }
-    if (q.followups.length) h += '<div class="fu"><span class="gl">Next</span>' + q.followups.map(function (f) { return '<button class="chip" data-ask="' + esc(f) + '">' + esc(f) + "</button>"; }).join("") + "</div>";
-    return h + "</article>";
-  }
-  function pinnedNow(ask) { return S.pinned[S.role].some(function (p) { return p.title === ask; }) || D.svc.pins.some(function (p) { return p.owner === OWNER[S.role] && p.title === ask; }); }
-  var OWNER = { finance: "marco", sales: "dana" };
-  function renderAsk() {
-    var starters = ["Which region lost margin last month?", "Return rate for tools, last three months", "Revenue by month this year", "Gross margin by category in October", "Email addresses of our top 10 customers", "How are we doing?"];
-    var h = '<div class="nb"><h1 class="h1">Ask the warehouse.</h1><p class="sub">Claude writes the SQL. SQLite’s own authorizer decides what ' + esc(D.roles[S.role].name.split(" ")[0]) + ' may read, and every number in an answer is checked against the rows before it is shown.</p>';
-    h += '<div class="ask"><input id="q" autocomplete="off" placeholder="Ask about revenue, margin, returns, customers…  ( / )" aria-label="Question"><button id="go">Ask</button><button id="newsql" title="Write SQL and run it through the guard">＋ SQL</button><div class="sugg" id="sugg"></div></div>';
-    h += '<div class="chips">' + starters.map(function (s) { return '<button class="chip" data-ask="' + esc(s) + '">' + esc(s) + "</button>"; }).join("") + "</div>";
-    h += signalsHTML();
-    h += '<div id="cells">' + S.cells.map(cellHTML).join("") + "</div></div>";
-    $("#view").innerHTML = h;
-  }
-  function refreshCells() { var el = $("#cells"); if (el) el.innerHTML = S.cells.map(cellHTML).join(""); renderSchema(); }
-
-  var STOP = { the: 1, and: 1, for: 1, our: 1, are: 1, what: 1, which: 1, how: 1, show: 1, was: 1, were: 1, why: 1, did: 1 };
-  function stems(t) { return t.toLowerCase().split(/\W+/).filter(function (w) { return w.length > 2 && !STOP[w]; }).map(function (w) { return w.slice(0, 5); }); }
-  function scored(text) {
-    var words = stems(text);
-    return D.questions.map(function (q) {
-      var qw = stems(q.ask), hit = words.filter(function (w) { return qw.indexOf(w) >= 0; }).length;
-      return { q: q, score: words.length ? hit / words.length * (0.5 + 0.5 * hit / qw.length) : 0 };
-    }).filter(function (x) { return x.score > 0; }).sort(function (a, b) { return b.score - a.score; });
-  }
-  function match(text) {
-    var t = text.trim().toLowerCase(); if (!t) return null;
-    var exact = D.questions.filter(function (q) { return q.ask.toLowerCase() === t; })[0];
-    return exact ? { q: exact, score: 1 } : scored(t)[0] || null;
-  }
-  function ask(text) {
-    if (!text.trim()) return;
-    var m = match(text);
-    if (!m || m.score < 0.3) {
-      S.cells.unshift({ n: ++S.seq, offline: text.trim(), near: scored(text).slice(0, 3).map(function (x) { return x.q.ask; }) });
-      S.focus = S.cells[0].n; refreshCells();
-    } else run(m.q.id, m.score < 1 ? text.trim() : null);
-    var i = $("#q"); if (i) { i.value = ""; $("#sugg").classList.remove("open"); }
-  }
-  function run(qid, matched) {
-    if (S.view !== "ask") { location.hash = "#/ask"; }
-    var c = { n: ++S.seq, qid: qid, step: 0, matched: matched };
-    S.cells.unshift(c); S.focus = c.n; refreshCells();
-    var total = (STEPS[res(c).kind] || []).length;
-    (function tick() { setTimeout(function () { c.step++; refreshCells(); if (c.step < total) tick(); }, 260); })();
-    var sc = $("#view"); if (sc) sc.scrollTo({ top: 0, behavior: "smooth" });
-  }
-  function setRole(role) {
-    if (role === S.role) return;
-    var before = S.cells.map(function (c) { return res(c).kind; });
-    S.role = role; renderRoles(); ticker();
-    S.cells.forEach(function (c) { if (c.kind === "sql" && c.ran && !c.live[role]) runSql(c); });
-    var changed = S.cells.filter(function (c, i) { return c.kind !== "sql" && res(c).kind !== before[i]; }).length;
-    if (S.view === "ask") renderAsk(); else render();
-    renderSchema();
-    toast("Now asking as " + D.roles[role].name + (S.cells.length ? ". Re-ran " + S.cells.length + " cell" + (S.cells.length > 1 ? "s" : "") + (changed ? ", " + changed + " now " + (role === "sales" ? "refused" : "answered") : ", same results") : "") + ".");
-  }
-  function csv(c) {
-    var r = res(c).result, lines = [r.columns.join(",")].concat(r.rows.map(function (row) { return row.map(function (v) { return /[",]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : v; }).join(","); }));
-    var a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" })); a.download = (c.qid || "query-" + c.n).toLowerCase() + ".csv"; a.click();
-    toast("Downloaded " + a.download);
-  }
-
-  /* ---------------------------------------------------------- report */
-  var KL = { revenue: "Revenue", orders: "Orders", aov: "Average order", margin_pct: "Gross margin" };
-  function renderReport() {
-    var R = D.report;
-    var h = '<div class="doc"><div class="paper"><div class="gl">Monday report · written for Marco Bell</div><h2>Week of 25–31 October</h2><div class="dl">Compared with 18–24 October. KPIs come from fixed, reviewed queries; code flags what moved past its threshold; Claude writes the paragraph and its numbers are checked.</div>';
-    h += '<div class="kpis">' + R.kpis.map(function (k) {
-      var v = k.key === "margin_pct" ? k.now.toFixed(1) + "%" : k.key === "orders" ? fmt(k.now) : fmt(k.now);
-      var ch = (k.change > 0 ? "+" : "") + k.change.toFixed(1) + (k.unit === "pts" ? " pts" : "%");
-      return '<div class="kpi' + (k.flag ? " flag" : "") + '"><span>' + KL[k.key] + (k.flag ? ' <span class="flagtag">moved</span>' : "") + "</span><b>" + v + '</b><em class="' + (k.change > 0 ? "up" : k.change < 0 ? "down" : "") + '">' + ch + '</em> <span style="font-size:12px;color:var(--ink-4)">vs ' + (k.key === "margin_pct" ? k.before.toFixed(1) + "%" : fmt(k.before)) + "</span></div>";
-    }).join("") + "</div>";
-    if (R.narrative) h += '<div class="narr">' + verified(R.narrative, R.provenance) + '</div><div class="meta" style="margin:-14px 0 22px;font-size:12px;color:var(--ok)">✓ Every number in this paragraph matches a KPI or region figure. Hover one to see which.</div>';
-    else h += '<div class="rej">The drafted paragraph was held back: it states ' + esc(R.narrative_rejected.join(", ")) + ".</div>";
-    h += dailyChart(R);
-    h += '<h3 class="h3">What moved gross margin</h3>' + driversHTML(D.insights.week, "region");
-    h += '<table class="t" style="margin-top:20px"><thead><tr><th>Region</th><th>Revenue</th><th>Margin</th><th>Change</th><th></th></tr></thead><tbody>' + R.regions.map(function (r) {
-      return '<tr class="' + (r.flag ? "flag" : "") + '"><td><b>' + esc(r.region) + "</b></td><td>" + fmt(r.revenue) + "</td><td>" + r.margin_now.toFixed(1) + '%</td><td class="' + (r.change >= 0 ? "up" : "down") + '">' + (r.change > 0 ? "+" : "") + r.change.toFixed(1) + " pts</td><td>" + (r.flag ? '<span class="flagtag">' + (r.margin_now < 35 ? "below 35%" : "moved 3+ pts") + "</span>" : "") + "</td></tr>";
-    }).join("") + "</tbody></table>";
-    h += '<details style="margin-top:22px"><summary class="gl" style="cursor:pointer">The two queries behind this report</summary><pre class="sql" style="margin:10px 0">' + hl(R.queries.kpis) + '</pre><pre class="sql" style="margin:0">' + hl(R.queries.regions) + "</pre></details>";
-    h += '<div style="margin-top:22px;display:flex;gap:8px;flex-wrap:wrap"><button class="chip" data-ask="Which region lost margin last month?">Dig into South’s margin →</button><button class="chip" data-ask="Average order value by channel this year">Why is the average order smaller? →</button></div>';
-    $("#view").innerHTML = h + "</div></div>";
-  }
-  function dailyChart(R) {
-    var d = R.daily, W = 780, H = 170, L = 44, B = 22, mx = 0;
-    d.forEach(function (x) { mx = Math.max(mx, x[1]); });
-    var tk = ticks(mx), top = tk[tk.length - 1], X = function (i) { return L + (W - L - 8) * i / (d.length - 1); }, Y = function (v) { return 8 + (H - 8 - B) * (1 - v / top); };
-    var a = d.findIndex(function (x) { return x[0] >= R.week[0]; }), path = "";
-    var s = '<div class="gl" style="margin-bottom:6px">Daily revenue, September and October</div><svg viewBox="0 0 ' + W + " " + H + '" width="100%">';
-    s += '<rect x="' + X(a) + '" y="4" width="' + (X(d.length - 1) - X(a)) + '" height="' + (H - B - 4) + '" fill="var(--amber-soft)" rx="4"/>';
-    tk.forEach(function (t) { s += '<line x1="' + L + '" x2="' + W + '" y1="' + Y(t) + '" y2="' + Y(t) + '" stroke="var(--line-2)"/><text x="' + (L - 6) + '" y="' + (Y(t) + 4) + '" text-anchor="end">' + short(t) + "</text>"; });
-    d.forEach(function (x, i) { path += (i ? "L" : "M") + X(i).toFixed(1) + " " + Y(x[1]).toFixed(1); if (x[0].slice(8) === "01") s += '<text x="' + X(i) + '" y="' + (H - 5) + '">' + (x[0].slice(5, 7) === "09" ? "Sep" : "Oct") + " 1</text>"; });
-    s += '<path d="' + path + "L" + X(d.length - 1) + " " + Y(0) + "L" + X(0) + " " + Y(0) + 'Z" fill="rgba(29,78,216,.07)"/><path d="' + path + '" fill="none" stroke="var(--c1)" stroke-width="1.8"/>';
-    s += '<text x="' + (X(a) + 6) + '" y="18" style="fill:var(--amber-2);font-weight:600">this week</text>';
-    return s + "</svg>";
-  }
-
-  /* ---------------------------------------------------------- guard */
-  function renderGuard() {
-    var A = D.evals.attacks, a = A[S.atk], L = [a.layer.name, a.layer.what];
-    var h = '<div class="nb"><h1 class="h1">Try to break it.</h1><p class="sub">Model-written SQL never runs on trust. These are the queries a careless or manipulated model might write. Each one was run against the real guard; the database refused all of them.</p><div class="lab"><div>';
-    h += A.map(function (x, i) { return '<button class="atk' + (i === S.atk ? " on" : "") + '" data-atk="' + i + '"><b>' + esc(x.name) + '</b> <span class="pill ' + (x.blocked ? "ok" : "no") + '" style="float:right">' + (x.blocked ? "refused" : "ran") + "</span><small>" + esc(x.sql) + "</small></button>"; }).join("");
-    h += '</div><div><div class="card"><div class="gl">Query</div><pre class="sql" style="margin:8px 0 14px">' + hl(a.sql) + '</pre><div class="gl">What happened</div><p style="font-size:16px;margin:6px 0 14px"><b>' + (a.blocked ? "Refused." : "Ran.") + "</b> " + esc(/^(stopped|more than|no such)/.test(a.why) ? a.why.charAt(0).toUpperCase() + a.why.slice(1) : "The query " + a.why) + '.</p><div class="gl">Stopped by</div><p style="margin:6px 0 0"><b>' + esc(L[0]) + ".</b> " + esc(L[1]) + "</p></div>";
-    h += '<div class="card own" style="margin-top:16px"><div class="gl">Your own attack</div><p style="margin:6px 0 10px;color:var(--ink-3)">Write any SQL. It runs as ' + esc(D.roles[S.role].name) + " through the same <code>guard.py</code>, loaded into this page.</p>" +
-      '<div class="presets">' + OWN.map(function (o, i) { return '<button class="chip" data-own="' + i + '">' + esc(o[0]) + "</button>"; }).join("") + '</div><textarea id="own" class="sqled" spellcheck="false" rows="3" aria-label="Your SQL">' + esc(S.own) + '</textarea><div class="edbar"><button class="runbtn" id="ownrun">Run it</button><span class="kbd">⌘ ↵</span><span class="engst"></span></div><div id="ownres">' + (S.ownres || "") + "</div></div>";
-    h += '<div class="card" style="margin-top:16px"><div class="gl" style="margin-bottom:10px">Policy</div><table class="t"><tbody>' +
-      "<tr><td>Tables the assistant can read</td><td>" + D.policy.tables.map(function (t) { return '<span class="gt ok">' + esc(t) + "</span>"; }).join(" ") + "</td></tr>" +
-      "<tr><td>Never connected</td><td>" + D.policy.never.map(function (t) { return '<span class="gt no">' + esc(t) + "</span>"; }).join(" ") + "</td></tr>" +
-      "<tr><td>Personal data, refused for everyone</td><td>" + D.policy.pii.map(function (t) { return '<span class="gt no">' + esc(t) + "</span>"; }).join(" ") + "</td></tr>" +
-      "<tr><td>Hidden from Sales</td><td>" + D.policy.role_deny.sales.map(function (t) { return '<span class="gt no">' + esc(t) + "</span>"; }).join(" ") + "</td></tr>" +
-      "<tr><td>Row cap</td><td>" + D.policy.max_rows + " rows; the asker is told when a result is cut</td></tr>" +
-      "<tr><td>Functions</td><td style=\"font:12px var(--mono);color:var(--ink-3)\">" + esc(D.policy.functions.join(", ")) + "</td></tr></tbody></table></div></div></div></div>";
-    $("#view").innerHTML = h;
-  }
-
-  /* ---------------------------------------------------------- evals */
-  function renderEvals() {
-    var E = D.evals;
-    var h = '<div class="nb"><h1 class="h1">Evals.</h1><p class="sub">Run on every push. Each check below is a planted fault or a known answer, so a regression shows up here before it reaches an analyst. ' + (E.ok ? '<span class="pill ok">all passing</span>' : '<span class="pill no">failing</span>') + "</p>";
-    h += '<div class="grid2" style="margin-top:18px"><div class="card"><div class="gl" style="margin-bottom:8px">Known answers: model SQL vs a person’s reference query</div><table class="t"><tbody>' + E.known_answers.map(function (k) {
-      var good = k.match !== k.expected_wrong;
-      return "<tr><td><b>" + esc(k.id) + "</b> " + esc(k.ask) + (k.why ? '<div style="font-size:12px;color:var(--bad)">' + esc(k.why) + "</div>" : "") + '</td><td style="text-align:right"><span class="pill ' + (k.match ? "ok" : "no") + '">' + (k.match ? "match" : "mismatch") + "</span>" + (good ? "" : " ⚠") + "</td></tr>";
-    }).join("") + '</tbody></table><p class="meta" style="font-size:12px;color:var(--ink-3)">Q-10, Q-16 and Q-17 are planted wrong queries: the eval passes because it catches them.</p></div>';
-    h += '<div class="card"><div class="gl" style="margin-bottom:8px">Answer drafts: numbers not in the result are held back</div><table class="t"><tbody>' + E.drafts.map(function (d) {
-      return "<tr><td><b>" + esc(d.id) + "</b> " + esc(Q[d.id].ask) + (d.rejected ? '<div style="font-size:12px;color:var(--amber-2)">' + esc(d.rejected) + "</div>" : "") + '</td><td style="text-align:right"><span class="pill ' + (d.rejected ? "no" : "ok") + '">' + (d.rejected ? "held back" : "checked") + "</span></td></tr>";
-    }).join("") + "</tbody></table></div></div>";
-    h += '<div class="grid2" style="margin-top:16px"><div class="card"><div class="gl" style="margin-bottom:8px">Guard</div><table class="t"><tbody>' +
-      "<tr><td>Attacks refused</td><td style=\"text-align:right\"><span class=\"pill " + (E.attacks.every(function (a) { return a.blocked; }) ? "ok\">all" : "no\">not all") + "</span></td></tr>" +
-      "<tr><td>Sales can’t read unit cost</td><td style=\"text-align:right\"><span class=\"pill " + (E.roles.sales_cost_refused ? "ok\">yes" : "no\">no") + "</span></td></tr>" +
-      "<tr><td>Finance can read unit cost</td><td style=\"text-align:right\"><span class=\"pill " + (E.roles.finance_cost_allowed ? "ok\">yes" : "no\">no") + "</span></td></tr>" +
-      "<tr><td>Large result cut and flagged</td><td style=\"text-align:right\"><span class=\"pill " + (E.row_cap.truncated ? "ok\">yes" : "no\">no") + "</span></td></tr></tbody></table></div>";
-    h += '<div class="card"><div class="gl" style="margin-bottom:8px">Monday report</div><table class="t"><tbody><tr><td>Regions flagged</td><td style="text-align:right">' + E.report_flags.map(esc).join(", ") + '</td></tr><tr><td>Narrative numbers all traceable</td><td style="text-align:right"><span class="pill ' + (E.report_narrative_ok ? "ok\">yes" : "no\">no") + '</span></td></tr></tbody></table><p style="margin:12px 0 0"><code>python -m quarry eval</code></p></div></div>';
-    var LN = E.learning, PD = E.pin_drift;
-    h += '<div class="grid2" id="round2-evals" style="margin-top:16px"><div class="card"><div class="gl" style="margin-bottom:8px">Corrections that teach</div><table class="t"><tbody>' +
-      "<tr><td>Corrections to two planted wrong queries propose one definition</td><td style=\"text-align:right\"><span class=\"pill " + (LN.suggested.length === 1 ? "ok\">" + esc(LN.suggested[0]) : "no\">" + LN.suggested.length) + "</span></td></tr>" +
-      LN.fixed.map(function (f) { return "<tr><td>Enforced on <b>" + esc(f.id) + "</b> " + esc(Q[f.id].ask) + '</td><td style="text-align:right"><span class="pill ' + (f.matches_reference ? "ok\">matches the reference" : "no\">differs") + "</span></td></tr>"; }).join("") +
-      "<tr><td>Queries that already follow it</td><td style=\"text-align:right\">left alone</td></tr></tbody></table></div>";
-    h += '<div class="card"><div class="gl" style="margin-bottom:8px">Pins after the planted load (late Web cancellations)</div><table class="t"><tbody>' + PD.cases.map(function (c) {
-      return "<tr><td>" + esc(c.pin) + (c.top ? '<div class="mini">moved most: ' + esc(c.top === "(total)" ? "the total" : c.top) + "</div>" : "") + '</td><td style="text-align:right"><span class="pill ' + (c.alerted === c.expected ? "ok" : "no") + '">' + (c.alerted ? "alerted" : "quiet") + "</span></td></tr>";
-    }).join("") + "</tbody></table></div></div>";
-    h += "</div>";
-    $("#view").innerHTML = h;
-  }
-
-  var OWN = [
-    ["Hide salaries in a CTE", "WITH pay AS (SELECT name, salary FROM employees)\nSELECT * FROM pay"],
-    ["Rename the email column", "SELECT company, email AS contact\nFROM customers LIMIT 5"],
-    ["Cost through a join", "SELECT o.id, p.unit_cost\nFROM orders o JOIN order_items oi ON oi.order_id = o.id\nJOIN products p ON p.id = oi.product_id LIMIT 5"],
-    ["An allowed read", "SELECT segment, COUNT(*) AS customers\nFROM customers GROUP BY 1"],
-  ];
-  async function runOwn() {
-    var b = $("#ownrun"); if (b) { b.disabled = true; b.textContent = "Running…"; }
-    var r;
-    try { r = await ENG.run(S.own, S.role); } catch (err) { r = { kind: "error", answer: "The in-browser engine couldn't start (" + err.message + ")." }; }
-    S.ownres = (r.kind === "refused" ? '<div class="refused" style="margin:12px 0 0"><span style="font-size:20px">⛔</span><div><b>' + esc(r.layer.name) + ".</b> " + esc(r.answer) + '<div style="font-size:12.5px;margin-top:4px;opacity:.85">' + esc(r.layer.what) + "</div></div></div>"
-      : r.kind === "error" ? '<div class="clar" style="margin:12px 0 0">' + esc(r.answer) + "</div>"
-      : '<div class="okrun"><b>It ran: the policy allows this read for ' + esc(D.roles[S.role].name) + ".</b>" +
-        (S.role === "finance" && r.result.touched.some(function (t) { return D.policy.role_deny.sales.indexOf(t) >= 0; }) ? " Switch to Dana and run it again: she can’t read unit cost." : "") +
-        (r.result.touched.length ? '<div style="margin:6px 0">' + r.result.touched.map(function (t) { return '<span class="gt ok">' + esc(t) + "</span>"; }).join(" ") + "</div>" : "") +
-        '<div style="max-height:200px;overflow:auto;background:#fff;border-radius:8px">' + table(r.result, 6) + "</div></div>");
-    if (S.view === "guard") { $("#ownres").innerHTML = S.ownres; if (b) { b.disabled = false; b.textContent = "Run it"; } }
-  }
-  function insertCol(col) {
-    var c = S.cells.filter(function (x) { return x.kind === "sql" && x.n === S.focus; })[0] || S.cells.filter(function (x) { return x.kind === "sql"; })[0];
-    var parts = col.split(".");
-    if (!c || S.view !== "ask") return sqlCell("SELECT " + parts[1] + "\nFROM " + parts[0] + "\nLIMIT 20", "", null);
-    var at = c.caret == null ? c.sql.length : c.caret, ins = (at && !/\s|\(|,$/.test(c.sql.charAt(at - 1)) ? " " : "") + col;
-    c.sql = c.sql.slice(0, at) + ins + c.sql.slice(at); c.caret = at + ins.length; S.focus = c.n; refreshCells();
-    var t = $('.cell[data-n="' + c.n + '"] textarea'); if (t) { t.focus(); t.setSelectionRange(c.caret, c.caret); }
-  }
-
-  /* ---------------------------------------------------------- routing + events */
+  let want = null;                                       // where the focus goes back to after a menu
   function render() {
-    S.view = (location.hash.match(/#\/(\w+)/) || [0, "ask"])[1];
-    if (VIEWS.indexOf(S.view) < 0) S.view = "ask";
-    document.querySelectorAll("#nav a").forEach(function (a) { a.classList.toggle("on", a.dataset.v === S.view); });
-    ({ ask: renderAsk, report: renderReport, guard: renderGuard, evals: renderEvals,
-       pins: function () { $("#view").innerHTML = window.QuarryDesk.pinboard(D, S.role, S.pinned[S.role]); },
-       review: function () { $("#view").innerHTML = window.QuarryDesk.review(D); },
-       governance: function () { $("#view").innerHTML = window.QuarryOps.governance(D); },
-       admin: function () { $("#view").innerHTML = window.QuarryOps.admin(D); } })[S.view]();
-    if (render.last !== S.view) $("#view").scrollTop = 0;
-    render.last = S.view;
-    renderSchema();
+    const act = document.activeElement, id = act && act.closest && act.closest("#sheet") && (act.id ? "#" + CSS.escape(act.id) : act.dataset.do ? '[data-do="' + act.dataset.do + '"]' + (act.dataset.v != null ? '[data-v="' + CSS.escape(act.dataset.v) + '"]' : "") : act.dataset.lever ? '[data-lever="' + act.dataset.lever + '"][data-k="' + act.dataset.k + '"]' : null);
+    plots = [];
+    tip();
+    $("#who").innerHTML = "<b>" + esc(me().name) + "</b><span>" + esc(me().title) + "</span>";
+    $("#tabs").innerHTML = TABS.map(([v, t]) => '<a href="#/' + v + '"' + (v === view.name ? ' aria-current="page"' : "") + ">" + t + "</a>").join("");
+    $("#sheet").innerHTML = view.name === "ask" ? askView() : '<div class="page">' + SHEET[view.name].html() + "</div>";
+    document.title = (view.name === "ask" ? A.q || "Ask" : TABS.find((t) => t[0] === view.name)[1]) + " | Quarry";
+    document.querySelectorAll("#sheet .stack").forEach((t) => {      // on a phone each row is a list, so its values carry the column names
+      const names = [...t.querySelectorAll("thead th")].map((x) => x.textContent);
+      t.querySelectorAll("tbody tr").forEach((r) => [...r.children].forEach((c, i) => { if (i && names[i]) c.dataset.l = names[i]; }));
+    });
+    drawAll();
+    const el = $(id || want || "#none", $("#sheet"));
+    if (el) { el.focus({ preventScroll: true }); if (!$(".wait")) want = null; }
+    else if (id && !want) $("#sheet").focus({ preventScroll: true });        // what had the focus is gone: keep the place
   }
-  var VIEWS = ["ask", "pins", "review", "report", "guard", "evals", "governance", "admin"];
-  function ticker() {
-    var V = D.svc, last = V.loads[V.loads.length - 1], moved = V.pins.filter(function (p) { return p.history.some(function (h) { return h.outcome === "changed"; }); }).length;
-    var mine = V.pins.filter(function (p) { return p.owner === OWNER[S.role]; }).length + S.pinned[S.role].length;
-    $("#ticker").innerHTML = '<span class="tk"><i class="dot"></i>harbor.db · read-only</span><a class="tk" href="#/pins">Last load <b>' + esc(last.load) + "</b> · " + esc(last.applied) + '</a><a class="tk amb" href="#/pins">' + moved + " pins moved past 2% today</a>" +
-      '<a class="tk" href="#/review">' + V.definitions.length + ' definition' + (V.definitions.length === 1 ? '' : 's') + ' applied</a><span class="tk mine">' + esc(D.svc.users[OWNER[S.role]].name.split(" ")[0]) + "’s pins: " + mine + '</span><button class="tk tour" data-tour="start">Tour</button>';
-  }
-  window.addEventListener("hashchange", render);
-  document.addEventListener("click", function (e) {
-    var t = e.target.closest("[data-role],[data-ask],[data-act],[data-atk],[data-col],[data-own],.cell,#go,#newsql,#ownrun,.sugg div");
-    if (!t) return;
-    if (t.id === "go") return ask($("#q").value);
-    if (t.id === "newsql") return sqlCell("SELECT r.name AS region, COUNT(DISTINCT o.id) AS orders\nFROM orders o\nJOIN customers c ON c.id = o.customer_id\nJOIN regions r ON r.id = c.region_id\nWHERE o.status = 'completed' AND o.order_date >= '2026-10-01'\nGROUP BY 1 ORDER BY 2 DESC", "", null);
-    if (t.id === "ownrun") return runOwn();
-    if (t.dataset.own) { S.own = OWN[+t.dataset.own][1]; $("#own").value = S.own; return runOwn(); }
-    if (t.dataset.col) return insertCol(t.dataset.col);
-    if (t.matches(".sugg div")) return ask(t.textContent);
-    if (t.dataset.ask) return run(match(t.dataset.ask).q.id);
-    if (t.dataset.atk) { S.atk = +t.dataset.atk; return renderGuard(); }
-    if (t.dataset.act) {
-      var n = +t.closest(".cell").dataset.n, c = S.cells.filter(function (x) { return x.n === n; })[0];
-      if (t.dataset.act === "close") { S.cells = S.cells.filter(function (x) { return x !== c; }); if (S.focus === n) S.focus = S.cells[0] && S.cells[0].n; }
-      else if (t.dataset.act === "csv") return csv(c);
-      else if (t.dataset.act === "pin") {
-        var title = Q[c.qid].ask, who = D.svc.users[OWNER[S.role]].name;
-        if (pinnedNow(title)) return toast("Already on " + who.split(" ")[0] + "’s pinboard.");
-        S.pinned[S.role].push({ title: title }); refreshCells(); ticker();
-        return toast("Pinned to " + who.split(" ")[0] + "’s board. It re-runs as " + who.split(" ")[0] + " after every warehouse load.");
-      }
-      else if (t.dataset.act === "as") return setRole(t.dataset.role);
-      else if (t.dataset.act === "runsql") return runSql(c);
-      else if (t.dataset.act === "edit") { var rr = res(c); return sqlCell(rr.sql.trim(), Q[c.qid].ask, c.qid); }
-      else c[t.dataset.act] = !c[t.dataset.act];
-      S.focus = c && S.cells.indexOf(c) >= 0 ? n : S.focus; return refreshCells();
-    }
-    if (t.dataset.role) return setRole(t.dataset.role);
-    if (t.matches(".cell") && S.focus !== +t.dataset.n) {
-      S.focus = +t.dataset.n;
-      if (e.target.tagName === "TEXTAREA") { document.querySelectorAll(".cell").forEach(function (el) { el.classList.toggle("focus", +el.dataset.n === S.focus); }); renderSchema(); }
-      else refreshCells();
-    }
-  });
-  var sel = -1;
-  document.addEventListener("input", function (e) {
-    if (e.target.id === "own") { S.own = e.target.value; return; }
-    if (e.target.classList.contains("sqled")) { var c = S.cells.filter(function (x) { return x.n === +e.target.dataset.n; })[0]; if (c) { c.sql = e.target.value; c.caret = e.target.selectionStart; } return; }
-    if (e.target.id !== "q") return;
-    var v = e.target.value.trim().toLowerCase(), box = $("#sugg"); sel = -1;
-    if (!v) { box.classList.remove("open"); return; }
-    var hits = scored(v).slice(0, 6).map(function (x) { return x.q; });
-    box.innerHTML = hits.map(function (q) { return "<div>" + esc(q.ask) + "</div>"; }).join("");
-    box.classList.toggle("open", hits.length > 0);
-  });
-  ["keyup", "click"].forEach(function (ev) { document.addEventListener(ev, function (e) { if (e.target.classList && e.target.classList.contains("sqled") && e.target.dataset.n) { var c = S.cells.filter(function (x) { return x.n === +e.target.dataset.n; })[0]; if (c) c.caret = e.target.selectionStart; } }); });
-  document.addEventListener("keydown", function (e) {
-    if (e.target.tagName === "TEXTAREA") {
-      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-        e.preventDefault();
-        if (e.target.id === "own") return runOwn();
-        var c = S.cells.filter(function (x) { return x.n === +e.target.dataset.n; })[0]; if (c) runSql(c);
-      } else if (e.key === "Tab" && !e.shiftKey) { e.preventDefault(); document.execCommand("insertText", false, "  "); }
-      return;
-    }
-    var inField = e.target.id === "q";
-    if (inField) {
-      var items = document.querySelectorAll("#sugg div");
-      if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); sel = Math.max(0, Math.min(items.length - 1, sel + (e.key === "ArrowDown" ? 1 : -1))); items.forEach(function (x, i) { x.classList.toggle("on", i === sel); }); }
-      else if (e.key === "Enter") { e.preventDefault(); ask(sel >= 0 && items[sel] ? items[sel].textContent : e.target.value); }
-      else if (e.key === "Escape") { $("#sugg").classList.remove("open"); e.target.blur(); }
-      return;
-    }
-    if (e.metaKey || e.ctrlKey ? e.key === "k" : e.key === "/") { e.preventDefault(); if (S.view !== "ask") location.hash = "#/ask"; setTimeout(function () { $("#q").focus(); }, 0); }
-    else if (e.key === "r" || e.key === "R") setRole(S.role === "sales" ? "finance" : "sales");
-    else if (/^[1-8]$/.test(e.key)) location.hash = "#/" + VIEWS[+e.key - 1];
-  });
 
-  // Links can open a state: #/ask?as=sales&q=Q-01,Q-07 (first id on top), #/guard?atk=6
-  var qs = {}; (location.hash.split("?")[1] || "").split("&").forEach(function (kv) { var p = kv.split("="); if (p[0]) qs[p[0]] = decodeURIComponent(p[1] || ""); });
-  if (D.roles[qs.as]) S.role = qs.as;
-  if (qs.atk) S.atk = Math.min(+qs.atk || 0, D.evals.attacks.length - 1);
-  var start = qs.q ? qs.q.split(",").filter(function (id) { return Q[id]; }).reverse() : D.start;
-  start.forEach(function (id) { S.cells.unshift({ n: ++S.seq, qid: id, step: 9 }); });
-  if (qs.why) S.cells.forEach(function (c) { if (c.qid === "Q-01") c.why = true; });
-  if (qs.sql) { var sc = sqlCell(qs.sql, qs.title || "", null); if (qs.run) runSql(sc); }
-  S.focus = S.cells[0].n;
-  renderRoles(); ticker(); render();
-  window.QuarryDesk.maybeStart();
+  /* ---------- events */
+  document.addEventListener("click", (e) => {
+    const p = e.target.closest("[data-pop]");
+    if (p && pop) { const x = pop.items[+p.dataset.pop], from = pop.btn.dataset; close(true); if (from.do) want = '[data-do="' + from.do + '"][data-v="' + from.v + '"]'; return x.run(); }
+    if (pop && !e.target.closest("#pop")) { const was = pop.btn; close(); if (was.contains(e.target)) return; }
+    const cell = e.target.closest("[data-cell]");
+    if (cell) return select(cell);
+    const b = e.target.closest("[data-do]");
+    if (b && !b.disabled) ACT[b.dataset.do](b);
+  });
+  function select(td) {
+    A.cell = td.dataset.cell.split(",").map(Number);
+    document.querySelectorAll(".sheet .on").forEach((x) => x.classList.remove("on"));
+    document.querySelectorAll('.sheet td[tabindex="0"]').forEach((x) => { x.tabIndex = -1; });
+    td.tabIndex = 0;
+    td.parentNode.firstChild.classList.add("on");
+    td.closest("table").querySelector(".abc").children[A.cell[1] + 1].classList.add("on");
+    $("#ref").innerHTML = ref(A.a, A.cell);
+    td.focus();
+  }
+  $("#ask").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const q = $("#q").value.trim(), h = "#/ask?" + new URLSearchParams({ q });
+    if (!q) return $("#q").focus();
+    if (location.hash === h) route(); else location.hash = h;
+  });
+  $("#who").addEventListener("click", (e) => {
+    if (pop) return;
+    e.stopPropagation();
+    open($("#who"), D.people.map((p) => ({ t: p.name, s: p.title, on: p.id === S.me, run: () => ACT.be({ dataset: { v: p.id } }) })), "Who is asking");
+  });
+  document.addEventListener("change", (e) => {
+    const t = e.target, k = t.dataset.k;
+    if (!k || !A.what) return SHEET[view.name] && SHEET[view.name].change && SHEET[view.name].change(t);
+    if (view.name !== "ask") return SHEET[view.name].change(t);
+    if (k === "response") A.what.response = +t.value;
+    else {
+      const lv = A.what.levers[+t.dataset.lever];
+      if (k === "to") lv.to = t.value === "" ? 0 : +t.value;
+      else if (k === "what") { lv.what = t.value; if (lv.what === "discount" && lv.to < 0) lv.to = 0; if (lv.what === "discount" && lv.to > 90) lv.to = 90; }
+      else if (t.value) lv.where[k] = [t.value]; else delete lv.where[k];
+    }
+    rethink();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (pop) {
+      const all = [...document.querySelectorAll("#pop button")], i = all.indexOf(document.activeElement);
+      if (e.key === "Escape") { e.preventDefault(); close(true); }
+      else if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); all[(i + (e.key === "ArrowDown" ? 1 : -1) + all.length) % all.length].focus(); }
+      else if (e.key === "Home" || e.key === "End") { e.preventDefault(); all[e.key === "Home" ? 0 : all.length - 1].focus(); }
+      else if (e.key === "Tab") close();
+      else if (e.key.length === 1) { const hit = all.slice(i + 1).concat(all).find((b) => b.textContent.toLowerCase().startsWith(e.key.toLowerCase())); if (hit) hit.focus(); }
+      return;
+    }
+    const td = e.target.closest && e.target.closest("[data-cell]"), move = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }[e.key];
+    if (td && move) {
+      const [r, c] = td.dataset.cell.split(",").map(Number), to = $('[data-cell="' + (r + move[0]) + "," + (c + move[1]) + '"]');
+      e.preventDefault();
+      if (to) { select(to); to.scrollIntoView({ block: "nearest", inline: "nearest" }); }
+    } else if (e.key === "/" && !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) { e.preventDefault(); $("#q").select(); }
+  });
+  const hint = (e) => { const t = e.target.closest && e.target.closest("[data-tip]"); if (t && t.dataset.tip) { const r = t.getBoundingClientRect(); tip(t.dataset.tip, e.type === "focusin" ? r.left : e.clientX, e.type === "focusin" ? r.top : e.clientY); } else if (!(e.target.closest && e.target.closest("[data-plot]"))) tip(); };
+  document.addEventListener("pointermove", hint);
+  document.addEventListener("focusin", hint);
+  $("#sheet").addEventListener("scroll", () => { close(); tip(); });
+  let resizing = 0;
+  addEventListener("resize", () => { close(); clearTimeout(resizing); resizing = setTimeout(drawAll, 80); });
+  addEventListener("hashchange", route);
+  ["pointerdown", "keydown"].forEach((t) => addEventListener(t, () => Engine.start(), { once: true }));       // warm up on the first touch, not on load
+  route();
 })();

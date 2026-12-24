@@ -26,7 +26,7 @@ DAILY_SQL = f"""SELECT o.order_date AS day, ROUND(SUM({REV}),2) AS revenue FROM 
 WHERE o.status='completed' AND o.order_date BETWEEN '2026-09-01' AND '2026-10-31' GROUP BY 1 ORDER BY 1"""
 
 THRESH = {"revenue": 10.0, "orders": 10.0, "aov": 8.0, "margin_pct": 3.0}   # % change, or points for margin
-RECORDED = json.loads((Path(__file__).parent / "recorded.json").read_text())["report"]
+SAMPLE = json.loads((Path(__file__).parent / "sample.json").read_text())["report"]
 
 
 def q(sql, db=None, **kw):
@@ -52,7 +52,7 @@ def build(db=None):
     daily = q(DAILY_SQL, db)["rows"]
     facts = [k["now"] for k in kpis] + [k["before"] for k in kpis] + [k["change"] for k in kpis] + \
             [v for r in regions for v in (r["revenue"], r["margin_now"], r["margin_before"], r["change"])]
-    text = RECORDED["text"]
+    text = SAMPLE["text"]
     def known(n):
         n = abs(float(n.replace(",", "")))
         return any(abs(n - abs(f)) < 0.051 or abs(n - round(abs(f))) < 0.51 or abs(n - abs(f) / 1000) < 0.51 for f in facts)

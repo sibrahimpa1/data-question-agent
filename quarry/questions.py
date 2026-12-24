@@ -1,4 +1,4 @@
-"""The question set. For each question: what Claude wrote (recorded, used offline),
+"""The question set. For each question: a sample of what a model might write (by hand, used offline),
 and a reference query a person wrote, used by the evals to check the answer."""
 
 REV = "oi.qty*oi.unit_price*(1-oi.discount)"

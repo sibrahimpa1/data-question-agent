@@ -161,7 +161,7 @@ class Service:
         known = self._columns()
         workdir = os.path.dirname(os.path.abspath(self.s.path)) if self.s.path != ":memory:" else tempfile.mkdtemp(prefix="quarry-")
         self.adapters = {"Warehouse (Snowflake)": WarehouseMock("Warehouse (Snowflake)", known, workdir),
-                         "Claude": Mock("Claude (recorded SQL and answers)"), "Slack": Mock("Slack"), "Email": Mock("Email"),
+                         "Claude": Mock("Language model (sample SQL and answers)"), "Slack": Mock("Slack"), "Email": Mock("Email"),
                          "Outgoing webhooks": Outbound("Outgoing webhooks", None if demo else net.post)}
         if len(DEFAULT_SETTINGS["load_secret"]) < 16:
             raise ValueError("QUARRY_LOAD_SECRET needs at least 16 characters")
@@ -292,7 +292,7 @@ class Service:
         return {"kind": r["kind"]}
 
     def _cross_check(self, user, question, sql):
-        """Claude's query next to the metric layer's own answer: a second opinion that isn't a second model."""
+        """The drafted query next to the metric layer's own answer: a second opinion that isn't a second model."""
         ctx = self.ctx(user)
         out = live.cross_check(question, sql, ctx)
         self.charge(user, ctx.work)
@@ -986,7 +986,7 @@ def demo_run(path=":memory:"):
     svc.scan("ravi", "2026-10")
     svc.adapters["Slack"].fail_next(1, ConnectionError("Slack 503: service unavailable"))
     drain()
-    svc.adapters["Claude"].fail_next(1, ConnectionError("Claude 529: overloaded"))
+    svc.adapters["Claude"].fail_next(1, ConnectionError("Model API 529: overloaded"))
     asks = [("dana", "Average order value by channel this year"), ("dana", "Which region lost margin last month?"),
             ("dana", "Which region lost margin last month?"), ("dana", "Return rate for tools, last three months"),
             ("dana", "Email addresses of our top 10 customers"), ("marco", "Which region lost margin last month?"),

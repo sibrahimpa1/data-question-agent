@@ -16,7 +16,7 @@ def show(r):
             print("   ", row)
         print(f"  chart: {r['chart']['kind']}")
         if r["draft"]["rejected"]:
-            print(f"  ! Claude's answer {r['draft']['rejected']}; showing a plain answer instead")
+            print(f"  ! the sample answer {r['draft']['rejected']}; showing a plain answer instead")
     print(" →", r["answer"])
 
 

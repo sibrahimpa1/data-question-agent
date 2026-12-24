@@ -3,43 +3,36 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Quarry · ask the warehouse</title>
-<meta name="description" content="Plain-English questions over a sales warehouse. Claude writes the SQL; SQLite's own authorizer enforces what each role may read; every number in an answer is checked against the result.">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src HASHES https://cdn.jsdelivr.net 'wasm-unsafe-eval' blob:; worker-src blob:; connect-src https://cdn.jsdelivr.net; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%23ffd21f'/%3E%3Cpath d='M3 3h10v10H3zM3 8h10M8 3v10' fill='none' stroke='%23000' stroke-width='1.5'/%3E%3C/svg%3E">
+<title>Quarry</title>
+<meta name="description" content="Ask a sales warehouse in plain English. See what the question was taken to mean, why the number moved, and what it would be otherwise.">
 <style>/*CSS*/</style>
 </head>
 <body>
-<div id="banner">Demo on synthetic data: a made-up hardware distributor, answers recorded from Claude and replayed. <a href="https://github.com/sibrahimpa1/data-question-agent">Source on GitHub</a></div>
-<div id="app">
-  <aside class="side">
-    <div class="brand"><div class="mk">Q</div><div><b>Quarry</b><small>Harbor Supply · warehouse</small></div></div>
-    <div class="who">
-      <div class="lbl">Asking as</div>
-      <div class="roles" id="roles"></div>
-      <p id="whonote"></p>
-    </div>
-    <div class="schema" id="schema"></div>
-    <div class="foot"><span class="kbd">/</span> ask · <span class="kbd">R</span> switch role · <span class="kbd">1</span>–<span class="kbd">8</span> sheets</div>
-  </aside>
-  <main class="main">
-    <header class="ticker" id="ticker"></header>
-    <div class="scroll" id="view"></div>
-    <nav class="sheets" id="nav" aria-label="Sheets">
-      <a href="#/ask" data-v="ask">Notebook</a>
-      <a href="#/pins" data-v="pins">Pinboard</a>
-      <a href="#/review" data-v="review">Review</a>
-      <a href="#/report" data-v="report">Monday report</a>
-      <a href="#/guard" data-v="guard">Guard</a>
-      <a href="#/evals" data-v="evals">Evals</a>
-      <a href="#/governance" data-v="governance">Governance</a>
-      <a href="#/admin" data-v="admin">Admin</a>
-    </nav>
-  </main>
-</div>
-<div id="toast"></div>
+<a class="skip" href="#sheet">Skip to the sheet</a>
+<header class="bar">
+  <a class="name" href="#/ask">Quarry</a>
+  <form id="ask" role="search">
+    <label class="vh" for="q">Ask about sales, margin, returns</label>
+    <input id="q" type="text" maxlength="500" autocomplete="off" spellcheck="false" placeholder="Ask about sales, margin, returns">
+    <button type="submit" class="go">Ask</button>
+  </form>
+  <button id="who" class="who" type="button" aria-haspopup="menu" aria-expanded="false"></button>
+</header>
+<main id="sheet" tabindex="-1"></main>
+<footer class="tabs">
+  <nav id="tabs" aria-label="Sheets"></nav>
+  <span id="engine" role="status"></span>
+  <a class="demo" href="https://github.com/sibrahimpa1/data-question-agent">Demo data, source on GitHub</a>
+</footer>
+<div id="pop" hidden></div>
+<div id="tip" hidden></div>
+<div id="toast" role="status" aria-live="polite"></div>
 <script>/*DATA*/</script>
 <script>/*ENGINE*/</script>
-<script>/*OPS*/</script>
-<script>/*DESK*/</script>
+<script>/*SHEETS*/</script>
 <script>/*APP*/</script>
 </body>
 </html>

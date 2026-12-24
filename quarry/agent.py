@@ -1,4 +1,4 @@
-"""The question loop. Claude writes the SQL and a short answer (recorded offline;
+"""The question loop. The model writes the SQL and a short answer (hand-written samples offline;
 QUARRY_LIVE=1 calls the API with the schema the asker's role may see). Code runs
 the SQL through the guard, picks the chart from the shape of the result, and
 checks that every number in the answer is in the result before showing it."""
@@ -12,7 +12,7 @@ from urllib.parse import quote
 from . import guard
 from .questions import QUESTIONS
 
-RECORDED = json.loads((Path(__file__).parent / "recorded.json").read_text())
+SAMPLE = json.loads((Path(__file__).parent / "sample.json").read_text())
 MODEL = "claude-opus-5-5"
 BY_TEXT = {q["ask"].lower(): q for q in QUESTIONS}
 
@@ -118,19 +118,19 @@ def live_sql(question, role, policy=None, db=None):  # pragma: no cover - needs 
 
 
 def ask(question, role, policy=None, db=None, sql=None, rewrite=None):
-    """sql: a verified query to use instead of Claude's. rewrite(sql) -> (sql, note or None): the service's
+    """sql: a verified query to use instead of the model's. rewrite(sql) -> (sql, note or None): the service's
     metric definitions, applied before the query runs."""
     q = BY_TEXT.get(question.strip().lower())
     if sql is not None:
-        followups, answers = (q["followups"], RECORDED.get(q["id"], {})) if q else ([], {})
+        followups, answers = (q["followups"], SAMPLE.get(q["id"], {})) if q else ([], {})
     elif os.environ.get("QUARRY_LIVE") == "1":
         rec = live_sql(question, role, policy, db)
         sql, followups = rec["sql"], rec["followups"]
         answers = {role: rec["answer"]}
     elif q:
-        sql, followups, answers = q["sql"], q["followups"], RECORDED.get(q["id"], {})
+        sql, followups, answers = q["sql"], q["followups"], SAMPLE.get(q["id"], {})
     else:
-        return {"question": question, "role": role, "kind": "offline", "message": "Offline mode answers the recorded questions only. Set QUARRY_LIVE=1 to ask anything."}
+        return {"question": question, "role": role, "kind": "offline", "message": "Offline mode answers the sample questions only. Set QUARRY_LIVE=1 to ask anything."}
     out = {"id": q["id"] if q else None, "question": question, "role": role, "sql": sql, "followups": followups}
     if sql is None:
         return dict(out, kind="clarify", answer=answers.get("clarify") or answers.get(role) or "What would you like to know?")

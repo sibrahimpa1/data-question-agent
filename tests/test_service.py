@@ -32,7 +32,7 @@ def test_question_asked_twice_is_answered_once():
 
 def test_model_outage_retries_and_still_answers():
     s = svc()
-    s.adapters["Claude"].fail_next(1, ConnectionError("Claude 529: overloaded"))
+    s.adapters["Claude"].fail_next(1, ConnectionError("Model API 529: overloaded"))
     j = s.ask("dana", "Return rate for tools, last three months", DAY)
     drain(s)
     job = s.jobs.get(j["id"])
